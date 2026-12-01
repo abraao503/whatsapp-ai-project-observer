@@ -120,7 +120,7 @@ interface ClaimedCodexJob {
   demand_type: string;
   requirements: string[];
   open_questions: string[];
-  conversation_context: string;
+  demand_context: string;
 }
 
 async function claimBatch(): Promise<ClaimedBatch | null> {
@@ -257,7 +257,7 @@ async function claimLinearDemand(): Promise<ClaimedLinearDemand | null> {
       status: item.status,
       requirements: item.requirements,
       openQuestions: item.open_questions,
-      conversationContext: item.conversation_context,
+      demandContext: item.conversation_context,
       technicalAnalysis: item.technical_analysis,
       linearIssueId: item.linear_issue_id,
       linearIssueIdentifier: item.linear_issue_identifier,
@@ -351,7 +351,7 @@ async function claimCodexJob(): Promise<ClaimedCodexJob | null> {
        RETURNING j.id, j.demand_id, j.demand_version, j.attempts,
          p.id AS project_id, p.name AS project_name, p.repository_path, p.reference_branch,
          p.analysis_instructions, d.title, d.summary, d.demand_type, d.requirements,
-         d.open_questions, d.conversation_context`,
+         d.open_questions, d.conversation_context AS demand_context`,
       [row.id]
     );
     return result.rows[0] ?? null;
@@ -367,7 +367,7 @@ async function processCodexJob(job: ClaimedCodexJob): Promise<void> {
       demandType: job.demand_type,
       requirements: job.requirements,
       openQuestions: job.open_questions,
-      conversationContext: job.conversation_context,
+      demandContext: job.demand_context,
       projectName: job.project_name,
       repositoryPath: job.repository_path,
       referenceBranch: job.reference_branch,

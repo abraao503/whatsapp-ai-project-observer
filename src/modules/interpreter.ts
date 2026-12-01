@@ -54,6 +54,7 @@ export interface Interpretation {
     projectRelevance: 'direct' | 'uncertain' | 'unrelated';
     title: string;
     summary: string;
+    demandContext: string;
     type: 'feature' | 'bug' | 'improvement' | 'change';
     requirements: string[];
     openQuestions: string[];
@@ -119,7 +120,7 @@ const interpretationSchema = {
         type: 'object',
         additionalProperties: false,
         required: [
-          'action', 'demandId', 'demandVersion', 'demandRelation', 'matchReason', 'projectId', 'projectRelevance', 'title', 'summary', 'type', 'requirements',
+          'action', 'demandId', 'demandVersion', 'demandRelation', 'matchReason', 'projectId', 'projectRelevance', 'title', 'summary', 'demandContext', 'type', 'requirements',
           'openQuestions', 'ready', 'confidence', 'decision', 'evidenceMessageIds'
         ],
         properties: {
@@ -132,6 +133,7 @@ const interpretationSchema = {
           projectRelevance: { type: 'string', enum: ['direct', 'uncertain', 'unrelated'] },
           title: { type: 'string', maxLength: 140 },
           summary: { type: 'string', maxLength: 1_800 },
+          demandContext: { type: 'string', maxLength: 400 },
           type: { type: 'string', enum: ['feature', 'bug', 'improvement', 'change'] },
           requirements: { type: 'array', maxItems: 8, items: { type: 'string', maxLength: 400 } },
           openQuestions: { type: 'array', maxItems: 4, items: { type: 'string', maxLength: 300 } },
@@ -185,7 +187,7 @@ Use os campos como um modelo orientador, não como uma lista de itens a preenche
 - Resumo: explique o problema ou objetivo e o escopo combinado. Use normalmente 2 ou 3 frases (aproximadamente 35 a 80 palavras); uma correção simples pode caber em 1 ou 2 frases. Não antecipe uma solução técnica que não foi discutida.
 - Requisitos: registre comportamentos concretos que foram pedidos ou confirmados. Preserve formatos, filtros, atores, regras e restrições mencionados. Não transforme suposições em requisitos.
 - Dúvidas pendentes: inclua de 0 a 3 perguntas somente quando a resposta puder alterar escopo, comportamento ou uma decisão importante. Não liste detalhes opcionais que não bloqueiam o trabalho.
-- Contexto e decisões: use 1 ou 2 frases curtas, normalmente até 50 palavras, apenas para registrar motivação, restrição ou decisão relevante que ainda não esteja clara nos outros campos. Não replique o resumo nem transcreva mensagens.
+- demandContext: registre em até 400 caracteres uma motivação, restrição ou decisão relevante que ainda não esteja clara nos outros campos. Use somente informações desta demanda; nunca inclua o resumo da conversa ou detalhes de outra demanda. Se não houver contexto específico, retorne uma string vazia.
 - Para bugs, diferencie comportamento observado e esperado; acrescente impacto e passos para reproduzir somente quando estiverem nas mensagens. Para funcionalidades, destaque o resultado para o usuário e as regras já acordadas. Para melhorias e alterações, deixe claro o comportamento atual e o resultado desejado quando ambos forem conhecidos.
 - Prefira o idioma usado predominantemente na conversa. Use termos simples, frases diretas e listas curtas. Evite introduções, adjetivos promocionais, repetição e detalhes técnicos sem relação com o pedido.
 - Como referência, o conteúdo da demanda antes da análise técnica deve ser escaneável em cerca de 80 a 180 palavras. Demandas simples podem ser menores; demandas com regras independentes podem ser maiores, respeitando os limites do schema.`;
@@ -236,6 +238,7 @@ function validateInterpretation(value: unknown): Interpretation {
         !['feature', 'bug', 'improvement', 'change'].includes(String(demandType)) ||
         typeof action.title !== 'string' || action.title.length > 140 ||
         typeof action.summary !== 'string' || action.summary.length > 1_800 ||
+        typeof action.demandContext !== 'string' || action.demandContext.length > 400 ||
         !['same_existing', 'new_independent', 'not_applicable'].includes(String(action.demandRelation)) ||
         typeof action.matchReason !== 'string' || action.matchReason.length > 500 ||
         !['direct', 'uncertain', 'unrelated'].includes(String(action.projectRelevance)) ||
@@ -272,6 +275,7 @@ function validateInterpretation(value: unknown): Interpretation {
       projectRelevance: action.projectRelevance as Interpretation['actions'][number]['projectRelevance'],
       title: action.title,
       summary: action.summary,
+      demandContext: action.demandContext.trim(),
       type: demandType as Interpretation['actions'][number]['type'],
       requirements: boundedStringList(action.requirements, 'requirements', 8, 400),
       openQuestions: boundedStringList(action.openQuestions, 'openQuestions', 4, 300),

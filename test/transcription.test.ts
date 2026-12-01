@@ -4,67 +4,60 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-test('transcribes locally with whisper.cpp in Portuguese without calling an API', async () => {
+test('transcribes with the mocked OpenAI API and converts unsupported audio to WAV', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'observer-transcription-test-'));
-  const modelPath = path.join(directory, 'ggml-small-q5_1.bin');
   const ffmpeg = path.join(directory, 'ffmpeg');
-  const whisper = path.join(directory, 'whisper-cli');
-  const argsPath = path.join(directory, 'whisper-args.txt');
-  await writeFile(modelPath, 'fixture-model');
+  const ffmpegArgsPath = path.join(directory, 'ffmpeg-args.json');
   await writeFile(ffmpeg, `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
-const input = args[args.indexOf('-i') + 1];
-const output = args.at(-1);
-if (input === output) {
-  console.error('Output is the same as input');
-  process.exit(234);
-}
-fs.writeFileSync(output, 'fixture wav');
-`);
-  await writeFile(whisper, `#!/usr/bin/env node
-const fs = require('node:fs');
-const args = process.argv.slice(2);
-fs.writeFileSync(${JSON.stringify(argsPath)}, args.join('\\n'));
-const output = args[args.indexOf('--output-file') + 1];
-fs.writeFileSync(output + '.txt', 'Precisamos permitir exportar o relatório em CSV.');
-console.log('model: gpt-6-luna');
+fs.writeFileSync(${JSON.stringify(ffmpegArgsPath)}, JSON.stringify(args));
+fs.writeFileSync(args.at(-1), 'fixture wav');
 `);
   await chmod(ffmpeg, 0o700);
-  await chmod(whisper, 0o700);
 
   const original = {
     ffmpeg: process.env.FFMPEG_CLI,
-    whisper: process.env.WHISPER_CPP_CLI,
-    model: process.env.WHISPER_MODEL_PATH,
-    language: process.env.WHISPER_LANGUAGE,
-    threads: process.env.WHISPER_THREADS
+    apiKey: process.env.OPENAI_API_KEY,
+    model: process.env.OPENAI_TRANSCRIPTION_MODEL
   };
+  const originalFetch = globalThis.fetch;
   process.env.FFMPEG_CLI = ffmpeg;
-  process.env.WHISPER_CPP_CLI = whisper;
-  process.env.WHISPER_MODEL_PATH = modelPath;
-  process.env.WHISPER_LANGUAGE = 'pt';
-  process.env.WHISPER_THREADS = '1';
+  process.env.OPENAI_API_KEY = 'test-openai-key';
+  process.env.OPENAI_TRANSCRIPTION_MODEL = 'test-transcription-model';
+  const requests: Array<{ name: string; type: string; text: string }> = [];
+  globalThis.fetch = async (input, init) => {
+    assert.equal(String(input), 'https://api.openai.com/v1/audio/transcriptions');
+    assert.equal(init?.method, 'POST');
+    assert.equal((init?.headers as Record<string, string>).Authorization, 'Bearer test-openai-key');
+    const form = init?.body as FormData;
+    assert.equal(form.get('model'), 'test-transcription-model');
+    assert.deepEqual(form.getAll('languages[]'), ['pt']);
+    const file = form.get('file') as File;
+    requests.push({ name: file.name, type: file.type, text: await file.text() });
+    return new Response(JSON.stringify({ text: 'Precisamos exportar o relatório em CSV.' }), { status: 200 });
+  };
 
   try {
     const { transcribeAudio } = await import('../src/modules/transcription.js');
-    const transcript = await transcribeAudio(Buffer.from('fixture audio'), 'audio/ogg; codecs=opus');
-    assert.equal(transcript, 'Precisamos permitir exportar o relatório em CSV.');
-    const wavTranscript = await transcribeAudio(Buffer.from('fixture audio'), 'audio/wav');
-    assert.equal(wavTranscript, 'Precisamos permitir exportar o relatório em CSV.');
-    const args = (await readFile(argsPath, 'utf8')).split('\n');
-    assert.ok(args.includes('--language'));
-    assert.equal(args[args.indexOf('--language') + 1], 'pt');
-    assert.equal(args[args.indexOf('--threads') + 1], '1');
-    assert.equal(args[args.indexOf('--model') + 1], modelPath);
-    assert.ok(args.includes('--no-timestamps'));
+    assert.equal(await transcribeAudio(Buffer.from('fixture ogg'), 'audio/ogg'), 'Precisamos exportar o relatório em CSV.');
+    assert.equal(await transcribeAudio(Buffer.from('fixture opus'), 'audio/opus'), 'Precisamos exportar o relatório em CSV.');
+
+    assert.deepEqual(requests, [
+      { name: 'audio.ogg', type: 'audio/ogg', text: 'fixture ogg' },
+      { name: 'audio.wav', type: 'audio/wav', text: 'fixture wav' }
+    ]);
+    const ffmpegArgs = JSON.parse(await readFile(ffmpegArgsPath, 'utf8')) as string[];
+    assert.equal(ffmpegArgs[ffmpegArgs.indexOf('-ar') + 1], '16000');
+    assert.equal(ffmpegArgs[ffmpegArgs.indexOf('-ac') + 1], '1');
+    assert.ok(ffmpegArgs.includes('pcm_s16le'));
+    assert.match(ffmpegArgs.at(-1) ?? '', /normalized\.wav$/);
   } finally {
+    globalThis.fetch = originalFetch;
     for (const [name, value] of Object.entries({
       FFMPEG_CLI: original.ffmpeg,
-      WHISPER_CPP_CLI: original.whisper,
-      WHISPER_MODEL_PATH: original.model,
-      WHISPER_LANGUAGE: original.language,
-      WHISPER_THREADS: original.threads
+      OPENAI_API_KEY: original.apiKey,
+      OPENAI_TRANSCRIPTION_MODEL: original.model
     })) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;

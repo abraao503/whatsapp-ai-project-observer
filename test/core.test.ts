@@ -307,7 +307,7 @@ test('mock WhatsApp request creates a Linear card and a later refinement edits t
       requirements: ['Exportar relatório no formato Excel'],
       acceptanceCriteria: ['O arquivo abre como planilha Excel'],
       openQuestions: [],
-      conversationContext: event.messages[0]!.text,
+      demandContext: event.messages[0]!.text,
       technicalAnalysis: '',
       linearIssueId: null
     };
@@ -338,7 +338,7 @@ test('mock WhatsApp request creates a Linear card and a later refinement edits t
         'Filtrar por data e funcionário'
       ],
       acceptanceCriteria: ['O arquivo Excel contém apenas as linhas dos filtros selecionados'],
-      conversationContext: 'Cliente confirmou Excel e acrescentou filtros de data e funcionário.',
+      demandContext: 'Cliente confirmou Excel e acrescentou filtros de data e funcionário.',
       linearIssueId: created.id
     };
     const manualLabel = { id: 'manual-priority', name: 'Prioridade manual', color: '#64748B' };
@@ -440,7 +440,7 @@ test('Linear retry finds a card created before a simulated timeout instead of cr
       requirements: ['Gerar arquivo de exportação'],
       acceptanceCriteria: ['O arquivo contém pedidos do período selecionado'],
       openQuestions: [],
-      conversationContext: 'Pedido registrado em uma conversa simulada.',
+      demandContext: 'Pedido registrado em uma conversa simulada.',
       technicalAnalysis: '',
       linearIssueId: null
     };

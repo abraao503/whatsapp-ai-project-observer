@@ -51,24 +51,38 @@ process.stdin.on('end', async () => {
     const context = JSON.parse(match[1]);
     const project = context.projects[0];
     const prior = project.demands[0];
-    const message = context.batchMessages[0];
+    const messages = context.batchMessages;
     const update = Boolean(prior);
-    const result = {
+    const makeAction = (message, title, summary, demandContext, requirements, existing = false) => ({
+      action: existing ? 'update' : 'new',
+      demandId: existing ? prior.id : null,
+      demandVersion: existing ? prior.version : null,
+      demandRelation: existing ? 'same_existing' : 'new_independent',
+      matchReason: existing
+        ? 'O pedido continua a mesma exportação e acrescenta filtros confirmados pelo cliente.'
+        : 'O relato descreve um problema acionável independente das demandas anteriores.',
+      projectId: project.id, projectRelevance: 'direct',
+      title, summary, demandContext, type: 'feature', requirements,
+      openQuestions: [], ready: true, confidence: 0.96, decision: '', evidenceMessageIds: [message.id]
+    });
+    const separateDemands = messages.some((item) => item.text.includes('CASE_DEMANDA_DUPLICADA'));
+    const result = separateDemands ? {
+      conversationSummary: 'Resumo do lote: planilhas, painel de clientes e alertas de pedidos parados.',
+      actions: [
+        makeAction(messages[0], 'Exportar relatórios em Excel', 'Gerar relatórios em Excel para acompanhamento mensal.', 'A equipe precisa das planilhas para fechar o mês.', ['Exportar relatórios em Excel']),
+        makeAction(messages[1], 'Painel de clientes por região', 'Exibir clientes agrupados por região.', 'O time comercial compara a distribuição de clientes entre regiões.', ['Agrupar clientes por região']),
+        makeAction(messages[2], 'Avisar sobre pedidos parados', 'Avisar quando um pedido permanecer sem movimentação.', '', ['Identificar pedidos sem movimentação'])
+      ]
+    } : {
       conversationSummary: update ? 'Cliente pediu exportação em Excel e confirmou filtros por data e funcionário.' : 'Cliente pediu exportação de relatórios em Excel.',
-      actions: [{
-        action: update ? 'update' : 'new', demandId: prior?.id ?? null, demandVersion: prior?.version ?? null,
-        demandRelation: update ? 'same_existing' : 'new_independent',
-        matchReason: update
-          ? 'O pedido continua a mesma exportação e acrescenta filtros confirmados pelo cliente.'
-          : 'Não há demanda anterior sobre exportar relatórios para Excel neste projeto.',
-        projectId: project.id, projectRelevance: 'direct',
-        title: update ? 'Exportar relatórios em Excel com filtros' : 'Exportar relatórios em Excel',
-        summary: update ? 'Exportar os relatórios em Excel, com filtros por data e funcionário.' : 'Permitir exportar os relatórios para uma planilha Excel.',
-        type: 'feature',
-        requirements: update ? ['Exportar relatórios em Excel', 'Filtrar por data', 'Filtrar por funcionário'] : ['Exportar relatórios em Excel'],
-        acceptanceCriteria: update ? ['A planilha contém apenas os registros que atendem aos filtros.'] : ['O sistema gera uma planilha Excel com os relatórios.'],
-        openQuestions: [], ready: true, confidence: 0.96, decision: '', evidenceMessageIds: [message.id]
-      }]
+      actions: [makeAction(
+        messages[0],
+        update ? 'Exportar relatórios em Excel com filtros' : 'Exportar relatórios em Excel',
+        update ? 'Exportar os relatórios em Excel, com filtros por data e funcionário.' : 'Permitir exportar os relatórios para uma planilha Excel.',
+        update ? '' : 'A equipe precisa das planilhas para acompanhar os relatórios mensais.',
+        update ? ['Exportar relatórios em Excel', 'Filtrar por data', 'Filtrar por funcionário'] : ['Exportar relatórios em Excel'],
+        update
+      )]
     };
     fs.appendFileSync(${JSON.stringify(inputLog)}, JSON.stringify({ model: args[args.indexOf('--model') + 1], context }) + '\\n');
     const output = args[args.indexOf('--output-last-message') + 1];
@@ -329,6 +343,51 @@ process.stdin.on('end', async () => {
     }, (status) => status === 'failed', 'falha controlada do Codex de teste');
     assert.equal(codexFinished, 'failed');
     assert.equal(updatedDemand.linear_issue_id, 'local-issue-42', 'falha Codex preserva o card criado');
+
+    const separateBatch = await app.inject({
+      method: 'POST',
+      url: '/webhooks/evolution/test-webhook-token',
+      payload: {
+        event: 'messages.upsert',
+        instance: 'local-mock',
+        data: ['CASE_DEMANDA_DUPLICADA: Exportar relatórios em Excel.', 'CASE_PAINEL: Painel de clientes por região.', 'CASE_SEM_CONTEXTO: Avisar sobre pedidos parados.']
+          .map((text, index) => ({
+            key: { remoteJid: initialEvent.data.key.remoteJid, id: `mock-separate-${index}`, fromMe: false },
+            pushName: 'Contato simulado',
+            messageTimestamp: `2026-10-31T10:0${5 + index}:00.000Z`,
+            message: { conversation: text }
+          }))
+      }
+    });
+    assert.equal(separateBatch.statusCode, 202, separateBatch.body);
+    assert.equal(JSON.parse(separateBatch.body).stored, 3);
+
+    const allDemands = await waitFor(async () => {
+      const result = await db!.pool.query<{
+        id: number; title: string; conversation_context: string; linear_issue_id: string | null; linear_sync_status: string;
+      }>(
+        'SELECT id, title, conversation_context, linear_issue_id, linear_sync_status FROM demands WHERE project_id = $1 ORDER BY id',
+        [projectId]
+      );
+      return result.rows;
+    }, (rows) => rows.length === 4 && rows.every((demand) => demand.linear_issue_id && demand.linear_sync_status === 'synced'), 'três novas demands sincronizadas no Linear');
+    const duplicateTitles = allDemands.filter((demand) => demand.title === 'Exportar relatórios em Excel');
+    assert.equal(duplicateTitles.length, 2, 'uma ação new com título igual deve criar uma demanda independente');
+    const duplicateDemand = duplicateTitles.find((demand) => demand.id !== firstDemand.id);
+    assert.equal(duplicateDemand?.conversation_context, 'A equipe precisa das planilhas para fechar o mês.');
+    assert.equal(allDemands.find((demand) => demand.title === 'Painel de clientes por região')?.conversation_context,
+      'O time comercial compara a distribuição de clientes entre regiões.');
+    assert.equal(allDemands.find((demand) => demand.title === 'Avisar sobre pedidos parados')?.conversation_context, '');
+
+    const createdDescriptions = calls.filter((call) => call.service === 'linear' && call.operation === 'create')
+      .map((call) => (call.body.variables as { input: { description: string } }).input.description);
+    assert.ok(createdDescriptions.some((description) => description.includes('A equipe precisa das planilhas para fechar o mês.')));
+    assert.ok(createdDescriptions.some((description) => description.includes('O time comercial compara a distribuição de clientes entre regiões.')));
+    const noContextDemand = allDemands.find((demand) => demand.title === 'Avisar sobre pedidos parados')!;
+    const noContextDescription = createdDescriptions.find((description) => description.includes(`demand:${noContextDemand.id} -->`));
+    assert.ok(noContextDescription);
+    assert.doesNotMatch(noContextDescription, /### Contexto e decisões|Resumo do lote/);
+    assert.equal(calls.filter((call) => call.service === 'linear' && call.operation === 'create').length, 4);
   } finally {
     worker?.stop();
     if (app) await app.close();

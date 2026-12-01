@@ -7,7 +7,6 @@ import { transcribeAudio } from './transcription.js';
 import { allocateVideoFrameCounts, prepareVideo, type PreparedVideo } from './video.js';
 import type { NormalizedMessage } from './whatsapp.js';
 import { downloadWhatsappMedia, MediaUnavailableError } from './whatsapp-media.js';
-import { normalizeDemandTitle } from './whatsapp.js';
 
 interface BatchRow {
   id: number;
@@ -40,7 +39,7 @@ interface ExistingDemand {
   status: string;
   requirements: string[];
   openQuestions: string[];
-  conversationContext: string;
+  demandContext: string;
   linearIssueId: string | null;
   linearSyncStatus: string;
   linearSyncRevision: number;
@@ -331,7 +330,7 @@ async function buildContext(batch: BatchRow, messages: StoredMessage[]): Promise
       status: row.status,
       requirements: row.requirements,
       openQuestions: row.open_questions,
-      conversationContext: row.conversation_context,
+      demandContext: row.conversation_context,
       linearIssueId: row.linear_issue_id,
       linearSyncStatus: row.linear_sync_status,
       linearSyncRevision: row.linear_sync_revision,
@@ -445,7 +444,6 @@ async function queueDemandMedia(client: PoolClient, demandId: number, messageIds
 async function upsertDemand(
   client: PoolClient,
   projectId: number,
-  conversationSummary: string,
   action: Interpretation['actions'][number],
   evidenceIds: string[],
   demands: ExistingDemand[]
@@ -454,7 +452,7 @@ async function upsertDemand(
   const summary = action.summary.trim().slice(0, 1_800);
   const requirements = cleanList(action.requirements, 8, 400);
   const openQuestions = cleanList(action.openQuestions, 4, 300);
-  const conversationContext = conversationSummary.trim().slice(0, conversationSummaryLimit);
+  const demandContext = action.demandContext.trim().slice(0, 400);
   if (title.length < 6 || summary.length < 5 || action.confidence < 0.55) return;
   if (!requirements.length && action.ready) return;
   if (!requirements.length && summary.length < 30) return;
@@ -463,12 +461,6 @@ async function upsertDemand(
   if (action.demandId !== null) {
     existing = demands.find((demand) => demand.id === action.demandId && demand.projectId === projectId);
   }
-  if (!existing && action.action === 'new') {
-    const normalizedTitle = normalizeDemandTitle(title);
-    existing = demands.find((demand) => demand.projectId === projectId &&
-      demand.status !== 'cancelled' && normalizeDemandTitle(demand.title) === normalizedTitle);
-  }
-
   const messageIds = evidenceIds.map((value) => BigInt(value));
   if (existing) {
     if (action.demandVersion !== null && action.demandVersion !== existing.version) {
@@ -479,10 +471,11 @@ async function upsertDemand(
     const nextSummary = summary || existing.summary;
     const nextType = action.type || existing.type;
     const nextRequirements = requirements.length ? requirements : existing.requirements;
+    const nextDemandContext = demandContext || existing.demandContext;
     const changed = nextTitle !== existing.title || nextSummary !== existing.summary || nextType !== existing.type ||
       JSON.stringify(nextRequirements) !== JSON.stringify(existing.requirements) ||
       JSON.stringify(openQuestions) !== JSON.stringify(existing.openQuestions) ||
-      nextStatus !== existing.status || conversationContext !== existing.conversationContext;
+      nextStatus !== existing.status || nextDemandContext !== existing.demandContext;
     if (changed) {
       await client.query(
         `UPDATE demands SET title = $2, summary = $3, demand_type = $4, status = $5,
@@ -499,7 +492,7 @@ async function upsertDemand(
          WHERE id = $1`,
         [
           existing.id, nextTitle, nextSummary, nextType, nextStatus,
-          JSON.stringify(nextRequirements), JSON.stringify(openQuestions), conversationContext
+          JSON.stringify(nextRequirements), JSON.stringify(openQuestions), nextDemandContext
         ]
       );
       existing.version += 1;
@@ -509,7 +502,7 @@ async function upsertDemand(
       existing.status = nextStatus;
       existing.requirements = nextRequirements;
       existing.openQuestions = openQuestions;
-      existing.conversationContext = conversationContext;
+      existing.demandContext = nextDemandContext;
       existing.technicalAnalysis = '';
     }
     for (const messageId of messageIds) {
@@ -532,7 +525,7 @@ async function upsertDemand(
      RETURNING id`,
     [
       projectId, title, summary, action.type, nextStatus,
-      JSON.stringify(requirements), JSON.stringify(openQuestions), conversationContext, 'pending', 1
+      JSON.stringify(requirements), JSON.stringify(openQuestions), demandContext, 'pending', 1
     ]
   );
   const demandId = created.rows[0]!.id;
@@ -553,7 +546,7 @@ async function upsertDemand(
     status: nextStatus,
     requirements,
     openQuestions,
-    conversationContext,
+    demandContext,
     linearIssueId: null,
     linearSyncStatus: 'pending',
     linearSyncRevision: 1,
@@ -595,7 +588,7 @@ async function applyInterpretation(
       if (action.demandId !== null && !target) continue;
       if (target && seenDemandIds.has(target.id)) continue;
       if (target) seenDemandIds.add(target.id);
-      await upsertDemand(client, projectId, interpretation.conversationSummary, action, evidence, demands);
+      await upsertDemand(client, projectId, action, evidence, demands);
     }
 
     await client.query(

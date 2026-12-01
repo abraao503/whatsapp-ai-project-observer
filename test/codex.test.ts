@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -15,12 +15,24 @@ test('Codex analisa snapshot read-only e rejeita symlink que saia do repositóri
   const originalRoots = process.env.REPOSITORY_ROOTS;
   const originalCodexCli = process.env.CODEX_CLI;
   const originalTimeout = process.env.CODEX_TIMEOUT_MS;
+  const originalHome = process.env.HOME;
+  const originalPath = process.env.PATH;
+  const realGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
   const temporaryRoot = await mkdtemp(path.join(tmpdir(), 'whatsapp-observer-codex-test-'));
   const repository = path.join(temporaryRoot, 'repository');
   const cli = path.join(temporaryRoot, 'fake-codex');
+  const home = path.join(temporaryRoot, 'home');
+  const bareRemote = path.join(temporaryRoot, 'origin.git');
+  const wrapperDirectory = path.join(temporaryRoot, 'bin');
+  const gitWrapper = path.join(wrapperDirectory, 'git');
 
   try {
     await mkdir(repository);
+    await mkdir(home);
+    await mkdir(bareRemote);
+    await mkdir(wrapperDirectory);
+    process.env.HOME = home;
+    git(bareRemote, ['init', '--bare']);
     await writeFile(path.join(repository, 'README.md'), '# Repositório de teste\n');
     await symlink('/bin/echo', cli);
     git(repository, ['init']);
@@ -29,10 +41,22 @@ test('Codex analisa snapshot read-only e rejeita symlink que saia do repositóri
     git(repository, ['checkout', '-b', 'main']);
     git(repository, ['add', 'README.md']);
     git(repository, ['commit', '-m', 'fixture']);
+    git(repository, ['push', bareRemote, 'main']);
+    git(repository, ['remote', 'add', 'origin', 'https://github.com/example/fixture.git']);
+    await writeFile(gitWrapper, `#!/bin/sh
+export GIT_CONFIG_GLOBAL=/dev/null
+export GIT_CONFIG_NOSYSTEM=1
+if [ "$3" = "fetch" ]; then
+  exec ${JSON.stringify(realGit)} -C "$2" fetch --prune ${JSON.stringify(bareRemote)} "$6"
+fi
+exec ${JSON.stringify(realGit)} "$@"
+`);
+    await chmod(gitWrapper, 0o700);
 
     process.env.REPOSITORY_ROOTS = temporaryRoot;
     process.env.CODEX_CLI = cli;
     process.env.CODEX_TIMEOUT_MS = '10000';
+    process.env.PATH = `${wrapperDirectory}${path.delimiter}${originalPath ?? ''}`;
     const { analyzeRepository } = await import('../src/modules/codex.js');
     const task = {
       demandId: 5,
@@ -42,7 +66,7 @@ test('Codex analisa snapshot read-only e rejeita symlink que saia do repositóri
       requirements: ['Exportar relatórios em Excel'],
       acceptanceCriteria: ['O arquivo contém os relatórios selecionados'],
       openQuestions: [],
-      conversationContext: 'O operador confirmou o formato Excel.',
+      demandContext: 'O operador confirmou o formato Excel.',
       projectName: 'Fixture',
       repositoryPath: repository,
       referenceBranch: 'main',
@@ -71,5 +95,9 @@ test('Codex analisa snapshot read-only e rejeita symlink que saia do repositóri
     else process.env.CODEX_CLI = originalCodexCli;
     if (originalTimeout === undefined) delete process.env.CODEX_TIMEOUT_MS;
     else process.env.CODEX_TIMEOUT_MS = originalTimeout;
+    if (originalHome === undefined) delete process.env.HOME;
+    else process.env.HOME = originalHome;
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
   }
 });

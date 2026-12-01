@@ -19,7 +19,7 @@ export interface LinearDemand {
   status: string;
   requirements: string[];
   openQuestions: string[];
-  conversationContext: string;
+  demandContext: string;
   technicalAnalysis: string;
   linearIssueId: string | null;
 }
@@ -190,7 +190,7 @@ export function buildLinearDescription(demand: LinearDemand, project: LinearProj
     textSection('Objetivo e escopo', demand.summary),
     listSection('Requisitos', demand.requirements),
     listSection('Dúvidas pendentes', demand.openQuestions),
-    textSection('Contexto e decisões', demand.conversationContext),
+    textSection('Contexto e decisões', demand.demandContext),
     textSection('Análise técnica (Codex)', demand.technicalAnalysis),
     markerFor(demand.id)
   ].filter(Boolean).join('\n\n');
