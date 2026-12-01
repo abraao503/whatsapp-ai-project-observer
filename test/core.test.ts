@@ -280,7 +280,7 @@ test('mock WhatsApp request creates a Linear card and a later refinement edits t
       return new Response(JSON.stringify({
         data: { issueCreate: { success: true, issue: {
           id: 'issue-101', identifier: 'OBS-101', url: 'https://linear.local/OBS-101',
-          title: (request.variables.input as { title: string }).title
+          title: (request.variables.input as { title: string }).title, state: { type: 'backlog' }
         } } }
       }), { status: 200 });
     }
@@ -289,7 +289,7 @@ test('mock WhatsApp request creates a Linear card and a later refinement edits t
       return new Response(JSON.stringify({
         data: { issueUpdate: { success: true, issue: {
           id: 'issue-101', identifier: 'OBS-101', url: 'https://linear.local/OBS-101',
-          title: (request.variables.input as { title: string }).title
+          title: (request.variables.input as { title: string }).title, state: { type: 'backlog' }
         } } }
       }), { status: 200 });
     }
@@ -309,6 +309,8 @@ test('mock WhatsApp request creates a Linear card and a later refinement edits t
       openQuestions: [],
       demandContext: event.messages[0]!.text,
       technicalAnalysis: '',
+      progressNotes: [{ text: 'Correção publicada.', sentAt: '2026-11-30T12:00:00.000Z' }],
+      possibleRelations: [{ identifier: 'OBS-88', title: 'Falha semelhante no callback', reason: 'O sintoma é próximo, mas o gatilho ainda não confirma identidade.' }],
       linearIssueId: null
     };
     const project = { name: 'Projeto de teste', linearTeamId: 'team-test', linearProjectId: 'project-test' };
@@ -323,6 +325,8 @@ test('mock WhatsApp request creates a Linear card and a later refinement edits t
     const createdDescription = createInput.description;
     assert.match(createdDescription, /### Objetivo e escopo/);
     assert.match(createdDescription, /### Requisitos/);
+    assert.match(createdDescription, /### Andamento[\s\S]*Correção publicada/);
+    assert.match(createdDescription, /### Possível relação[\s\S]*OBS-88/);
     assert.match(createdDescription, /### Contexto e decisões/);
     assert.match(createdDescription, /### Tipo\nFuncionalidade/);
     assert.doesNotMatch(createdDescription, /### Critérios de aceite|### Dúvidas pendentes|Não identificado/);
@@ -370,7 +374,8 @@ test('Linear retry finds a card created before a simulated timeout instead of cr
     identifier: 'OBS-88',
     url: 'https://linear.local/OBS-88',
     title: 'Exportar histórico',
-    description: ''
+    description: '',
+    state: { type: 'backlog' }
   };
   const labels: Array<{ id: string; name: string; color: string }> = [];
   let currentIssueLabels: Array<{ id: string; name: string; color: string }> = [];
@@ -442,6 +447,8 @@ test('Linear retry finds a card created before a simulated timeout instead of cr
       openQuestions: [],
       demandContext: 'Pedido registrado em uma conversa simulada.',
       technicalAnalysis: '',
+      progressNotes: [],
+      possibleRelations: [],
       linearIssueId: null
     };
     const project = { name: 'Projeto de teste', linearTeamId: 'team-test', linearProjectId: '' };
@@ -451,6 +458,55 @@ test('Linear retry finds a card created before a simulated timeout instead of cr
     assert.equal(reconciled.id, 'issue-after-timeout');
     assert.equal(createCalls, 1);
     assert.equal(updateCalls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousLinearApiKey === undefined) delete process.env.LINEAR_API_KEY;
+    else process.env.LINEAR_API_KEY = previousLinearApiKey;
+  }
+});
+
+test('Linear state lookup and related issue creation use bounded batches and stable relation input', async () => {
+  const previousLinearApiKey = process.env.LINEAR_API_KEY;
+  process.env.LINEAR_API_KEY = 'local-test-key';
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ query: string; variables: Record<string, unknown> }> = [];
+  globalThis.fetch = async (_input, init) => {
+    const request = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, unknown> };
+    calls.push(request);
+    if (request.query.includes('query ObserverIssueStates')) {
+      return new Response(JSON.stringify({ data: { issues: { nodes: [
+        { id: 'issue-1', state: { type: 'completed' } },
+        { id: 'issue-2', state: { type: 'started' } }
+      ] } } }), { status: 200 });
+    }
+    if (request.query.includes('query ObserverRelationCandidates')) {
+      return new Response(JSON.stringify({ data: { issues: { nodes: [
+        { id: 'issue-1' }, { id: 'issue-2' }
+      ] } } }), { status: 200 });
+    }
+    if (request.query.includes('mutation CreateObserverRelatedIssue')) {
+      return new Response(JSON.stringify({ data: { issueRelationCreate: {
+        success: true, issueRelation: { id: 'relation-1' }
+      } } }), { status: 200 });
+    }
+    throw new Error('Operação Linear inesperada');
+  };
+
+  try {
+    const { createRelatedIssueRelation, fetchLinearIssueStates } = await import('../src/modules/linear.js');
+    const states = await fetchLinearIssueStates(['issue-1', 'issue-2']);
+    assert.equal(states.get('issue-1'), 'completed');
+    assert.equal(states.get('issue-2'), 'started');
+    const relationOne = await createRelatedIssueRelation('issue-1', 'issue-2');
+    const relationTwo = await createRelatedIssueRelation('issue-1', 'issue-2');
+    assert.equal(relationOne, 'relation-1');
+    assert.equal(relationTwo, relationOne);
+    const mutations = calls.filter((call) => call.query.includes('mutation CreateObserverRelatedIssue'));
+    assert.equal(mutations.length, 2);
+    assert.deepEqual(mutations.map((call) => call.variables.input), [
+      { issueId: 'issue-1', relatedIssueId: 'issue-2', type: 'related' },
+      { issueId: 'issue-1', relatedIssueId: 'issue-2', type: 'related' }
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
     if (previousLinearApiKey === undefined) delete process.env.LINEAR_API_KEY;

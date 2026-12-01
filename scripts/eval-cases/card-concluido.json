@@ -1,0 +1,23 @@
+{
+  "name": "Problema parecido com card concluído cria outro",
+  "context": {
+    "conversation": { "provider": "evolution", "instance": "synthetic", "remoteJid": "synthetic-conversation-4", "summary": "", "decisions": [] },
+    "recentMessages": [],
+    "projects": [{
+      "id": 1,
+      "name": "CRM de atendimento",
+      "description": "CRM com callbacks de atendimento, respostas automáticas e filas.",
+      "technicalInstructions": "",
+      "demands": [
+        { "id": 6100, "version": 3, "title": "Encerrar contato após status ENCERRADO", "summary": "Finalizar o contato quando a resposta da IA retornar o status ENCERRADO.", "type": "bug", "status": "ready", "linearStateType": "completed", "origin": "other_conversation", "requirements": ["Finalizar o contato"], "openQuestions": [], "linearIdentifier": "ABR-6100", "createdAt": "2026-09-01T10:00:00.000Z", "updatedAt": "2026-11-01T12:00:00.000Z", "evidenceExcerpts": [{ "sentAt": "2026-11-01T12:00:00.000Z", "sender": "Cliente", "text": "A IA retorna ENCERRADO e o atendimento deve terminar." }] }
+      ]
+    }],
+    "batchMessages": [
+      { "id": "6101", "sentAt": "2026-11-30T13:00:00.000Z", "sender": "Cliente", "fromMe": false, "kind": "text", "text": "Outro erro: quando o callback de transferência não consegue entregar uma mensagem, retorna 422 e deixa o atendimento preso; precisa finalizar mesmo com a lista de mensagens vazia." }
+    ],
+    "videoFrames": []
+  },
+  "expected": [
+    { "evidenceMessageIds": ["6101"], "action": "new", "demandRelation": "new_independent" }
+  ]
+}

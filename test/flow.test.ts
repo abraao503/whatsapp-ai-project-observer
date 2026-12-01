@@ -22,11 +22,14 @@ test('mocked WhatsApp webhook persists a demand, creates a Linear card, then edi
   process.env.BATCH_IDLE_MS = '50';
   process.env.BATCH_MAX_WAIT_MS = '120';
   process.env.WORKER_POLL_MS = '25';
+  process.env.BATCH_MAX_ATTEMPTS = '1';
   process.env.MAX_PARALLEL_BATCHES = '1';
   process.env.CODEX_CONCURRENCY = '1';
   process.env.CODEX_MAX_ATTEMPTS = '1';
   const originalCodexCli = process.env.CODEX_CLI;
   const originalCodexHome = process.env.CODEX_HOME;
+  const previousTestClosedId = process.env.OBSERVER_TEST_CLOSED_ID;
+  const previousTestClosedVersion = process.env.OBSERVER_TEST_CLOSED_VERSION;
   const fixtureDirectory = await mkdtemp(path.join(tmpdir(), 'observer-flow-codex-'));
   const fakeCodex = path.join(fixtureDirectory, 'codex');
   const releaseFirst = path.join(fixtureDirectory, 'release-first');
@@ -52,21 +55,74 @@ process.stdin.on('end', async () => {
     const project = context.projects[0];
     const prior = project.demands[0];
     const messages = context.batchMessages;
-    const update = Boolean(prior);
+    const update = Boolean(prior && messages.some((item) => item.text.includes('Inclua filtros por data')));
     const makeAction = (message, title, summary, demandContext, requirements, existing = false) => ({
       action: existing ? 'update' : 'new',
       demandId: existing ? prior.id : null,
       demandVersion: existing ? prior.version : null,
       demandRelation: existing ? 'same_existing' : 'new_independent',
+      relatedDemandId: null,
       matchReason: existing
         ? 'O pedido continua a mesma exportação e acrescenta filtros confirmados pelo cliente.'
         : 'O relato descreve um problema acionável independente das demandas anteriores.',
       projectId: project.id, projectRelevance: 'direct',
-      title, summary, demandContext, type: 'feature', requirements,
-      openQuestions: [], ready: true, confidence: 0.96, decision: '', evidenceMessageIds: [message.id]
+      title, summary, demandContext, type: 'feature',
+      requirements: existing ? [] : requirements,
+      requirementsToAdd: existing ? requirements.filter((item) => !prior.requirements.includes(item)) : [],
+      requirementsToRemove: [],
+      openQuestions: [], openQuestionsToAdd: [], openQuestionsToResolve: [], progressNote: '',
+      ready: true, confidence: 0.96, decision: '', evidenceMessageIds: [message.id]
     });
+    const relationCase = messages.some((item) => item.text.includes('CASE_RELATION'));
+    const progressNoteCase = messages.some((item) => item.text.includes('CASE_PROGRESS'));
+    const forceClosedUpdate = messages.some((item) => item.text.includes('CASE_FORCE_CLOSED'));
+    const duplicateTargetActions = messages.some((item) => item.text.includes('CASE_DUPLICATE_ACTION'));
+    const forcedClosedId = Number(process.env.OBSERVER_TEST_CLOSED_ID || 0);
+    const forcedClosedVersion = Number(process.env.OBSERVER_TEST_CLOSED_VERSION || 1);
     const separateDemands = messages.some((item) => item.text.includes('CASE_DEMANDA_DUPLICADA'));
-    const result = separateDemands ? {
+    const result = forceClosedUpdate ? {
+      conversationSummary: 'Tentativa simulada de atualizar card concluído.',
+      actions: [{
+        action: 'update', demandId: forcedClosedId, demandVersion: forcedClosedVersion,
+        demandRelation: 'same_existing', relatedDemandId: null,
+        matchReason: 'A fixture tenta atualizar diretamente um card que deve estar fora dos candidatos atuais.',
+        projectId: project.id, projectRelevance: 'direct', title: 'Atualização indevida do card encerrado',
+        summary: 'Esta ação não deve ser aplicada porque o card está concluído.', demandContext: '', type: 'bug',
+        requirements: [], requirementsToAdd: ['Requisito que não pode ser aplicado'], requirementsToRemove: [],
+        openQuestions: [], openQuestionsToAdd: [], openQuestionsToResolve: [], progressNote: '',
+        ready: true, confidence: 0.96, decision: '', evidenceMessageIds: [messages[0].id]
+      }]
+    } : duplicateTargetActions ? {
+      conversationSummary: 'Duas atualizações apontaram para a mesma demanda no lote.',
+      actions: [
+        makeAction(messages[0], prior.title, prior.summary, '', ['Novo requisito de teste'], true),
+        makeAction(messages[1], prior.title, prior.summary, '', ['Outro requisito de teste'], true)
+      ]
+    } : relationCase ? {
+      conversationSummary: 'Um problema novo pode estar ligado a um card existente.',
+      actions: [{
+        action: 'new', demandId: null, demandVersion: null, demandRelation: 'related_uncertain',
+        relatedDemandId: prior.id,
+        matchReason: 'O mesmo callback aparece nos relatos, mas não há evidência suficiente de que o gatilho seja idêntico.',
+        projectId: project.id, projectRelevance: 'direct', title: 'Corrigir falha de entrega no callback',
+        summary: 'O callback falha quando a mensagem não pode ser entregue.', demandContext: '', type: 'bug',
+        requirements: ['Finalizar o atendimento quando a entrega falhar'], requirementsToAdd: [], requirementsToRemove: [],
+        openQuestions: [], openQuestionsToAdd: [], openQuestionsToResolve: [], progressNote: '',
+        ready: true, confidence: 0.96, decision: '', evidenceMessageIds: [messages[0].id]
+      }]
+    } : progressNoteCase ? {
+      conversationSummary: 'O operador informou que a correção dos filtros foi publicada.',
+      actions: [{
+        action: 'update', demandId: prior.id, demandVersion: prior.version,
+        demandRelation: 'same_existing', relatedDemandId: null,
+        matchReason: 'A nota se refere aos filtros de planilha que já fazem parte da demanda apontada.',
+        projectId: project.id, projectRelevance: 'direct', title: '', summary: '', demandContext: '', type: prior.type,
+        requirements: [], requirementsToAdd: [], requirementsToRemove: [],
+        openQuestions: [], openQuestionsToAdd: [], openQuestionsToResolve: [],
+        progressNote: 'Correção publicada para validar os filtros.',
+        ready: true, confidence: 0.96, decision: '', evidenceMessageIds: [messages[0].id]
+      }]
+    } : separateDemands ? {
       conversationSummary: 'Resumo do lote: planilhas, painel de clientes e alertas de pedidos parados.',
       actions: [
         makeAction(messages[0], 'Exportar relatórios em Excel', 'Gerar relatórios em Excel para acompanhamento mensal.', 'A equipe precisa das planilhas para fechar o mês.', ['Exportar relatórios em Excel']),
@@ -101,12 +157,16 @@ process.stdin.on('end', async () => {
 
   const calls: Array<{ service: 'linear'; operation: string; body: Record<string, unknown> }> = [];
   const linearLabels: Array<{ id: string; name: string }> = [];
+  const linearIssues = new Map<string, { id: string; identifier: string; url: string; title: string; state: { type: string } }>();
+  let issueSequence = 42;
   let issueLabels: Array<{ id: string; name: string }> = [];
   const originalFetch = globalThis.fetch;
   let worker: { stop: () => void } | undefined;
   let app: import('fastify').FastifyInstance | undefined;
   let projectId: number | undefined;
   let conversationId: number | undefined;
+  let otherConversationId: number | undefined;
+  let otherDemandId: number | undefined;
   let recoveryConversationId: number | undefined;
   let errorBaseline: number | undefined;
   let previousWebhookState: unknown;
@@ -129,6 +189,23 @@ process.stdin.on('end', async () => {
       if (query.includes('query ObserverIssueLabels')) {
         return new Response(JSON.stringify({ data: { issue: { labels: { nodes: issueLabels } } } }), { status: 200 });
       }
+      if (query.includes('query ObserverIssueStates')) {
+        const ids = (body.variables as { ids: string[] }).ids;
+        return new Response(JSON.stringify({ data: { issues: { nodes: ids.flatMap((id) => {
+          const issue = linearIssues.get(id);
+          return issue ? [{ id, state: issue.state }] : [];
+        }) } } }), { status: 200 });
+      }
+      if (query.includes('query ObserverRelationCandidates')) {
+        const ids = (body.variables as { ids: string[] }).ids;
+        return new Response(JSON.stringify({ data: { issues: { nodes: ids.filter((id) => linearIssues.has(id)).map((id) => ({ id })) } } }), { status: 200 });
+      }
+      if (query.includes('mutation CreateObserverRelatedIssue')) {
+        calls.push({ service: 'linear', operation: 'related', body });
+        return new Response(JSON.stringify({ data: { issueRelationCreate: {
+          success: true, issueRelation: { id: 'local-relation-1' }
+        } } }), { status: 200 });
+      }
       if (query.includes('mutation UpdateObserverIssueLabels')) {
         const input = (body.variables as { input: { labelIds: string[] } }).input;
         issueLabels = linearLabels.filter((label) => input.labelIds.includes(label.id));
@@ -148,15 +225,24 @@ process.stdin.on('end', async () => {
         calls.push({ service: 'linear', operation: 'create', body });
         const input = body.variables as { input: { title: string; labelIds: string[] } };
         issueLabels = linearLabels.filter((label) => input.input.labelIds.includes(label.id));
+        const id = `local-issue-${issueSequence}`;
+        const issue = {
+          id, identifier: `OBS-${issueSequence}`, url: `https://linear.local/OBS-${issueSequence}`,
+          title: input.input.title, state: { type: 'backlog' }
+        };
+        issueSequence += 1;
+        linearIssues.set(id, issue);
         return new Response(JSON.stringify({ data: { issueCreate: { success: true, issue: {
-          id: 'local-issue-42', identifier: 'OBS-42', url: 'https://linear.local/OBS-42', title: input.input.title
+          ...issue
         } } } }), { status: 200 });
       }
       if (query.includes('mutation UpdateObserverIssue')) {
         calls.push({ service: 'linear', operation: 'update', body });
         const variables = body.variables as { id: string; input: { title: string; description: string } };
+        const issue = linearIssues.get(variables.id)!;
+        issue.title = variables.input.title;
         return new Response(JSON.stringify({ data: { issueUpdate: { success: true, issue: {
-          id: variables.id, identifier: 'OBS-42', url: 'https://linear.local/OBS-42', title: variables.input.title
+          ...issue
         } } } }), { status: 200 });
       }
     }
@@ -228,6 +314,38 @@ process.stdin.on('end', async () => {
       'INSERT INTO project_conversations(project_id, conversation_id) VALUES ($1,$2)',
       [projectId, conversationId]
     );
+    const otherConversation = await db.pool.query<{ id: number }>(
+      `INSERT INTO conversations(provider, instance, remote_jid, display_name)
+       VALUES ('evolution', 'other-mock', $1, 'Outro contato simulado') RETURNING id`,
+      [`551188888${Date.now().toString().slice(-4)}@s.whatsapp.net`]
+    );
+    otherConversationId = otherConversation.rows[0]!.id;
+    await db.pool.query(
+      'INSERT INTO project_conversations(project_id, conversation_id) VALUES ($1,$2)',
+      [projectId, otherConversationId]
+    );
+    const otherDemand = await db.pool.query<{ id: number }>(
+      `INSERT INTO demands(
+         project_id, title, summary, demand_type, status, requirements, open_questions,
+         origin_conversation_id, linear_issue_id, linear_issue_identifier, linear_state_type,
+         linear_sync_status, linear_sync_revision, linear_synced_revision
+       ) VALUES ($1, 'Demanda de outra conversa', 'Demanda sintética para comparar origem e ordem dos candidatos.',
+         'feature', 'ready', '["Solicitação da outra conversa"]'::jsonb, '[]'::jsonb,
+         $2, 'other-linear-issue', 'OBS-99', 'started', 'synced', 1, 1) RETURNING id`,
+      [projectId, otherConversationId]
+    );
+    otherDemandId = otherDemand.rows[0]!.id;
+    const otherMessage = await db.pool.query<{ id: number }>(
+      `INSERT INTO messages(conversation_id, external_message_id, sent_at, sender_name, text)
+       VALUES ($1, 'other-evidence', now() - interval '2 hours', 'Cliente secundário',
+         'A solicitação sintética desta conversa separada.') RETURNING id`,
+      [otherConversationId]
+    );
+    await db.pool.query('INSERT INTO demand_messages(demand_id, message_id) VALUES ($1,$2)', [otherDemandId, otherMessage.rows[0]!.id]);
+    linearIssues.set('other-linear-issue', {
+      id: 'other-linear-issue', identifier: 'OBS-99', url: 'https://linear.local/OBS-99',
+      title: 'Demanda de outra conversa', state: { type: 'started' }
+    });
 
     const { validateCodexAccess } = await import('../src/modules/interpreter.js');
     const model = await validateCodexAccess();
@@ -287,12 +405,16 @@ process.stdin.on('end', async () => {
     });
     assert.equal(refinement.statusCode, 202, refinement.body);
     assert.deepEqual(JSON.parse(refinement.body), { received: true, stored: 1, duplicates: 0, ignored: 0 });
+    await db.pool.query('UPDATE demands SET updated_at = now() + interval \'1 hour\' WHERE id = $1', [otherDemandId]);
     await writeFile(releaseFirst, 'continue');
 
     const firstDemand = await waitFor(async () => {
       const result = await db!.pool.query<{
         id: number; version: number; linear_issue_id: string | null; linear_sync_status: string;
-      }>('SELECT id, version, linear_issue_id, linear_sync_status FROM demands WHERE project_id = $1', [projectId]);
+      }>(
+        'SELECT id, version, linear_issue_id, linear_sync_status FROM demands WHERE project_id = $1 AND id <> $2 ORDER BY id DESC LIMIT 1',
+        [projectId, otherDemandId]
+      );
       return result.rows[0];
     }, (demand) => Boolean(demand?.linear_issue_id && demand.version === 2 && demand.linear_sync_status === 'synced'), 'criação e atualização da issue Linear');
     assert.ok(firstDemand);
@@ -305,7 +427,10 @@ process.stdin.on('end', async () => {
       const result = await db!.pool.query<{
         id: number; version: number; title: string; requirements: string[]; linear_issue_id: string | null;
         linear_sync_status: string;
-      }>('SELECT id, version, title, requirements, linear_issue_id, linear_sync_status FROM demands WHERE project_id = $1', [projectId]);
+      }>(
+        'SELECT id, version, title, requirements, linear_issue_id, linear_sync_status FROM demands WHERE project_id = $1 AND id = $2',
+        [projectId, firstDemand.id]
+      );
       return result.rows[0];
     }, (demand) => Boolean(demand && demand.version === 2 && demand.linear_sync_status === 'synced'), 'atualização da issue Linear');
     assert.ok(updatedDemand);
@@ -324,8 +449,12 @@ process.stdin.on('end', async () => {
       .trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as {
         model: string;
         context: {
+          recentMessages: Array<{ id: string; sentAt: string; text: string }>;
           batchMessages: Array<{ id: string; text: string; fromMe: boolean }>;
-          projects: Array<{ id: number; demands: Array<{ id: number; version: number }> }>;
+          projects: Array<{ id: number; demands: Array<{
+            id: number; version: number; origin: string; linearIdentifier: string | null;
+            createdAt: string; updatedAt: string; evidenceExcerpts: Array<{ sentAt: string; sender: string; text: string }>;
+          }> }>;
         };
       });
     assert.equal(interpretationContexts.length, 2, 'o webhook duplicado não gerou outra interpretação');
@@ -334,6 +463,21 @@ process.stdin.on('end', async () => {
     assert.equal(interpretationContexts[0]?.context.batchMessages[0]?.fromMe, false);
     assert.equal(interpretationContexts[1]?.context.batchMessages.length, 1, 'a mensagem durante a análise ficou no lote seguinte');
     assert.equal(interpretationContexts[1]?.context.batchMessages[0]?.fromMe, true);
+    const candidateContext = interpretationContexts[1]!.context;
+    assert.equal(candidateContext.projects[0]?.demands[0]?.id, firstDemand.id, 'a demanda da conversa atual tem prioridade sobre uma demanda mais recente de outra conversa');
+    assert.equal(candidateContext.projects[0]?.demands[0]?.origin, 'this_conversation');
+    assert.equal(candidateContext.projects[0]?.demands[1]?.id, otherDemandId);
+    assert.equal(candidateContext.projects[0]?.demands[1]?.origin, 'other_conversation');
+    assert.equal(candidateContext.projects[0]?.demands[1]?.linearIdentifier, 'OBS-99');
+    assert.ok(candidateContext.projects[0]?.demands[0]?.createdAt);
+    assert.ok(candidateContext.projects[0]?.demands[0]?.updatedAt);
+    assert.match(candidateContext.projects[0]?.demands[0]?.evidenceExcerpts[0]?.text ?? '', /Precisamos exportar/);
+    assert.match(candidateContext.projects[0]?.demands[1]?.evidenceExcerpts[0]?.text ?? '', /conversa separada/);
+    assert.equal(candidateContext.recentMessages.length, 0, 'mensagens antigas ficam fora da janela recente');
+    await db.pool.query('DELETE FROM demands WHERE id = $1', [otherDemandId]);
+    await db.pool.query('DELETE FROM conversations WHERE id = $1', [otherConversationId]);
+    otherDemandId = undefined;
+    otherConversationId = undefined;
 
     const codexFinished = await waitFor(async () => {
       const result = await db!.pool.query<{ status: string }>(
@@ -388,6 +532,152 @@ process.stdin.on('end', async () => {
     assert.ok(noContextDescription);
     assert.doesNotMatch(noContextDescription, /### Contexto e decisões|Resumo do lote/);
     assert.equal(calls.filter((call) => call.service === 'linear' && call.operation === 'create').length, 4);
+
+    const progressWebhook = await app.inject({
+      method: 'POST',
+      url: '/webhooks/evolution/test-webhook-token/send.message',
+      payload: {
+        instance: 'local-mock',
+        data: {
+          key: { remoteJid: initialEvent.data.key.remoteJid, id: 'mock-progress-1', fromMe: true },
+          messageTimestamp: '2026-10-31T10:19:00.000Z',
+          message: { conversation: 'CASE_PROGRESS: Publiquei a correção dos filtros da planilha.' }
+        }
+      }
+    });
+    assert.equal(progressWebhook.statusCode, 202, progressWebhook.body);
+    const progressedDemand = await waitFor(async () => {
+      const result = await db!.pool.query<{
+        version: number; requirements: string[]; progress_notes: Array<{ text: string; sentAt: string }>;
+        linear_sync_status: string;
+      }>('SELECT version, requirements, progress_notes, linear_sync_status FROM demands WHERE id = $1', [firstDemand.id]);
+      return result.rows[0];
+    }, (demand) => Boolean(demand && demand.progress_notes.some((note) => note.text.includes('Correção publicada')) &&
+      demand.linear_sync_status === 'synced'), 'persistência do andamento sem alterar requisitos');
+    assert.ok(progressedDemand);
+    assert.deepEqual(progressedDemand.requirements, [
+      'Exportar relatórios em Excel', 'Filtrar por data', 'Filtrar por funcionário'
+    ]);
+    const progressDescription = (calls.filter((call) => call.service === 'linear' && call.operation === 'update').at(-1)!
+      .body.variables as { input: { description: string } }).input.description;
+    assert.match(progressDescription, /### Andamento[\s\S]*Correção publicada/);
+
+    const relationWebhook = await app.inject({
+      method: 'POST',
+      url: '/webhooks/evolution/test-webhook-token',
+      payload: {
+        event: 'messages.upsert',
+        instance: 'local-mock',
+        data: [{
+          key: { remoteJid: initialEvent.data.key.remoteJid, id: 'mock-related-1', fromMe: false },
+          pushName: 'Contato simulado',
+          messageTimestamp: '2026-10-31T10:20:00.000Z',
+          message: { conversation: 'CASE_RELATION: Tenho uma falha no callback de entrega, talvez ligada ao card existente, mas não sei se é o mesmo gatilho.' }
+        }]
+      }
+    });
+    assert.equal(relationWebhook.statusCode, 202, relationWebhook.body);
+    const storedRelation = await waitFor(async () => {
+      const result = await db!.pool.query<{
+        demand_id: number; related_demand_id: number; reason: string; status: string; linear_issue_id: string | null;
+      }>(
+        `SELECT dr.demand_id, dr.related_demand_id, dr.reason, dr.status, d.linear_issue_id
+         FROM demand_relations dr JOIN demands d ON d.id = dr.demand_id
+         WHERE dr.reason LIKE 'O mesmo callback aparece%' ORDER BY dr.created_at DESC LIMIT 1`
+      );
+      return result.rows[0];
+    }, (relation) => Boolean(relation?.linear_issue_id && relation.status === 'linked'), 'criação e sincronização da relação Linear');
+    assert.ok(storedRelation);
+    assert.notEqual(storedRelation.demand_id, storedRelation.related_demand_id);
+    assert.ok(storedRelation.reason.length >= 20);
+    assert.equal(calls.filter((call) => call.service === 'linear' && call.operation === 'related').length, 1);
+    const relatedInput = calls.find((call) => call.service === 'linear' && call.operation === 'related')!.body.variables as {
+      input: { issueId: string; relatedIssueId: string; type: string };
+    };
+    assert.deepEqual(relatedInput.input, {
+      issueId: storedRelation.linear_issue_id,
+      relatedIssueId: (await db.pool.query<{ linear_issue_id: string }>(
+        'SELECT linear_issue_id FROM demands WHERE id = $1', [storedRelation.related_demand_id]
+      )).rows[0]!.linear_issue_id,
+      type: 'related'
+    });
+
+    process.env.OBSERVER_TEST_CLOSED_ID = String(firstDemand.id);
+    const completedDemandBeforeAttempt = await db.pool.query<{ version: number; requirements: string[] }>(
+      'SELECT version, requirements FROM demands WHERE id = $1', [firstDemand.id]
+    );
+    const completedDemandVersion = completedDemandBeforeAttempt.rows[0]!.version;
+    process.env.OBSERVER_TEST_CLOSED_VERSION = String(completedDemandVersion);
+    await db.pool.query(
+      "UPDATE demands SET linear_state_type = 'completed', linear_state_checked_at = now() WHERE id = $1",
+      [firstDemand.id]
+    );
+    const closedCardWebhook = await app.inject({
+      method: 'POST',
+      url: '/webhooks/evolution/test-webhook-token',
+      payload: {
+        event: 'messages.upsert',
+        instance: 'local-mock',
+        data: [{
+          key: { remoteJid: initialEvent.data.key.remoteJid, id: 'mock-closed-card-1', fromMe: false },
+          pushName: 'Contato simulado',
+          messageTimestamp: '2026-10-31T10:21:00.000Z',
+          message: { conversation: 'CASE_FORCE_CLOSED: A fixture tenta atualizar uma demanda concluída.' }
+        }]
+      }
+    });
+    assert.equal(closedCardWebhook.statusCode, 202, closedCardWebhook.body);
+    const closedBatch = await waitFor(async () => {
+      const result = await db!.pool.query<{ status: string; last_error: string | null }>(
+        `SELECT b.status, b.last_error FROM batches b JOIN batch_messages bm ON bm.batch_id = b.id
+         JOIN messages m ON m.id = bm.message_id WHERE m.external_message_id = 'mock-closed-card-1'`
+      );
+      return result.rows[0];
+    }, (batch) => Boolean(batch && ['done', 'failed'].includes(batch.status)), 'rejeição da atualização de card concluído');
+    assert.ok(closedBatch);
+    assert.equal(closedBatch.status, 'done', closedBatch.last_error ?? undefined);
+    const closedContext = JSON.parse((await readFile(inputLog, 'utf8')).trim().split('\n').at(-1)!) as {
+      context: { projects: Array<{ demands: Array<{ id: number }> }> };
+    };
+    assert.ok(!closedContext.context.projects[0]?.demands.some((demand) => demand.id === firstDemand.id));
+    const unchangedClosedDemand = await db.pool.query<{ version: number; requirements: string[] }>(
+      'SELECT version, requirements FROM demands WHERE id = $1', [firstDemand.id]
+    );
+    assert.equal(unchangedClosedDemand.rows[0]?.version, completedDemandVersion);
+    assert.deepEqual(unchangedClosedDemand.rows[0]?.requirements, completedDemandBeforeAttempt.rows[0]?.requirements);
+    assert.equal(calls.filter((call) => call.service === 'linear' && call.operation === 'update').length, 2,
+      'a tentativa de atualizar o card concluído não chegou ao Linear');
+
+    const duplicateActionWebhook = await app.inject({
+      method: 'POST',
+      url: '/webhooks/evolution/test-webhook-token',
+      payload: {
+        event: 'messages.upsert',
+        instance: 'local-mock',
+        data: ['CASE_DUPLICATE_ACTION: primeiro refinamento.', 'CASE_DUPLICATE_ACTION: segundo refinamento.']
+          .map((text, index) => ({
+            key: { remoteJid: initialEvent.data.key.remoteJid, id: `mock-duplicate-action-${index}`, fromMe: false },
+            pushName: 'Contato simulado',
+            messageTimestamp: `2026-10-31T10:3${index}:00.000Z`,
+            message: { conversation: text }
+          }))
+      }
+    });
+    assert.equal(duplicateActionWebhook.statusCode, 202, duplicateActionWebhook.body);
+    const duplicateBatch = await waitFor(async () => {
+      const result = await db!.pool.query<{ status: string; last_error: string | null }>(
+        `SELECT b.status, b.last_error FROM batches b JOIN batch_messages bm ON bm.batch_id = b.id
+         JOIN messages m ON m.id = bm.message_id WHERE m.external_message_id = 'mock-duplicate-action-0'`
+      );
+      return result.rows[0];
+    }, (batch) => Boolean(batch?.status === 'failed'), 'registro visível de ações duplicadas no lote');
+    assert.ok(duplicateBatch);
+    assert.match(duplicateBatch.last_error ?? '', /mais de uma ação para a demanda/);
+    const duplicateError = await db.pool.query<{ count: string }>(
+      `SELECT COUNT(*) AS count FROM app_errors WHERE subsystem = 'batch'
+       AND message LIKE '%mais de uma ação para a demanda%' AND created_at > now() - interval '2 minutes'`
+    );
+    assert.ok(Number(duplicateError.rows[0]?.count) > 0, 'o painel recebe o erro do lote sem descartar a segunda ação em silêncio');
   } finally {
     worker?.stop();
     if (app) await app.close();
@@ -412,5 +702,9 @@ process.stdin.on('end', async () => {
     else process.env.CODEX_CLI = originalCodexCli;
     if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = originalCodexHome;
+    if (previousTestClosedId === undefined) delete process.env.OBSERVER_TEST_CLOSED_ID;
+    else process.env.OBSERVER_TEST_CLOSED_ID = previousTestClosedId;
+    if (previousTestClosedVersion === undefined) delete process.env.OBSERVER_TEST_CLOSED_VERSION;
+    else process.env.OBSERVER_TEST_CLOSED_VERSION = previousTestClosedVersion;
   }
 });

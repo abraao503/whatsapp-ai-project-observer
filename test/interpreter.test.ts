@@ -30,7 +30,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 cat > ${JSON.stringify(promptPath)}
-printf '%s' '{"conversationSummary":"O cliente mostrou o fluxo.","actions":[]}' > "$output"
+printf '%s' '{"conversationSummary":"O cliente mostrou o fluxo.","actions":[{"action":"new","demandId":null,"demandVersion":null,"demandRelation":"related_uncertain","relatedDemandId":33,"matchReason":"O assunto pode estar ligado ao card 33, mas o gatilho observado ainda não confirma que seja o mesmo problema.","projectId":2,"projectRelevance":"direct","title":"Corrigir falha no callback de transferência","summary":"O callback retorna erro quando não consegue entregar uma mensagem.","demandContext":"A falha ocorre quando a lista de mensagens está vazia.","type":"bug","requirements":["Finalizar o atendimento mesmo sem mensagem"],"requirementsToAdd":[],"requirementsToRemove":[],"openQuestions":[],"openQuestionsToAdd":[],"openQuestionsToResolve":[],"progressNote":"","ready":true,"confidence":0.91,"decision":"","evidenceMessageIds":["17"]}]}' > "$output"
 printf '%s\\n' 'model: gpt-6-luna'
 `);
   await chmod(cli, 0o700);
@@ -45,7 +45,16 @@ printf '%s\\n' 'model: gpt-6-luna'
     const context: ObserverContext = {
       conversation: { provider: 'waha', instance: 'observer', remoteJid: 'chat@c.us', summary: '', decisions: [] },
       recentMessages: [],
-      projects: [],
+      projects: [{
+        id: 2, name: 'CRM', description: 'Sistema de atendimento.', technicalInstructions: '',
+        demands: [{
+          id: 33, version: 2, title: 'Encerrar contato ao receber status encerrado.',
+          summary: 'Finaliza o atendimento quando a IA retorna status encerrado.', type: 'bug', status: 'ready',
+          linearStateType: 'started', origin: 'this_conversation', requirements: [], openQuestions: [],
+          linearIdentifier: 'ABR-33', createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-10T00:00:00.000Z',
+          evidenceExcerpts: [{ sentAt: '2026-10-10T00:00:00.000Z', sender: 'Cliente', text: 'A IA retorna encerrado.' }]
+        }]
+      }],
       batchMessages: [{ id: '17', sentAt: new Date().toISOString(), sender: 'Cliente', fromMe: false, kind: 'video', text: 'Vídeo enviado.' }],
       videoFrames: [
         { messageId: '17', frameNumber: 1, timestampSeconds: 1.5, durationSeconds: 6 },
@@ -53,7 +62,9 @@ printf '%s\\n' 'model: gpt-6-luna'
       ]
     };
     const result = await interpret(context, [imageOne, imageTwo]);
-    assert.equal(result.actions.length, 0);
+    assert.equal(result.actions.length, 1);
+    assert.equal(result.actions[0]?.demandRelation, 'related_uncertain');
+    assert.equal(result.actions[0]?.relatedDemandId, 33);
     const args = (await readFile(argsPath, 'utf8')).trim().split('\n');
     assert.equal(args[args.indexOf('--model') + 1], 'gpt-6-luna');
     const images = args.flatMap((value, index) => value === '--image' ? [args[index + 1]!] : []);
@@ -65,6 +76,12 @@ printf '%s\\n' 'model: gpt-6-luna'
     assert.match(prompt, /sintoma observável, o gatilho\/reprodução e o resultado esperado/);
     assert.match(prompt, /mesmo projeto, módulo, endpoint/);
     assert.match(prompt, /demandas separadas/);
+    assert.match(prompt, /requirementsToAdd/);
+    assert.match(prompt, /progressNote/);
+    assert.match(prompt, /related_uncertain/);
+    assert.match(prompt, /"linearIdentifier":"ABR-33"/);
+    assert.match(prompt, /"origin":"this_conversation"/);
+    assert.match(prompt, /"evidenceExcerpts"/);
     assert.ok(args.includes('--sandbox') && args[args.indexOf('--sandbox') + 1] === 'read-only');
   } finally {
     for (const [name, value] of Object.entries(original)) {

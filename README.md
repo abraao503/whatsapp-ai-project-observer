@@ -70,13 +70,14 @@ Os testes removem os registros temporários que criam. O container não publica 
 
 ### Avaliação comportamental com GPT-6 Luna via Codex CLI
 
-O script chama a mesma função de interpretação do backend, pelo Codex CLI autenticado, sem usar chave OpenAI API. Ele avalia uma demanda nova, refinamento do mesmo ID/versão, dois assuntos no lote e mensagem vaga. Não faz chamadas ao WhatsApp nem ao Linear.
+O script chama a mesma função de interpretação do backend, pelo Codex CLI autenticado, sem usar chave OpenAI API. Os casos JSON em `scripts/eval-cases/` cobrem tópicos independentes, origem da conversa, cards concluídos, identidade de demandas e separação entre andamento e requisitos. Os exemplos são sintéticos e não fazem chamadas ao WhatsApp nem ao Linear.
 
 ```sh
 npm run eval:luna
+npm run eval:luna -- --runs 3
 ```
 
-Esse caminho consome o uso do Codex associado à conta autenticada. O modelo é passado explicitamente como `gpt-6-luna`; se o CLI não tiver acesso a ele, a execução falha e não há fallback. As interpretações sintéticas saem no terminal.
+Esse caminho consome o uso do Codex associado à conta autenticada. O modelo é passado explicitamente como `gpt-6-luna`; se o CLI não tiver acesso a ele, a execução falha e não há fallback. A saída mostra cada caso, decisão esperada e obtida, resultado e taxa de acerto agregada. `--runs` repete todos os casos, entre 1 e 20 vezes.
 
 ## Banco PostgreSQL
 
@@ -132,7 +133,9 @@ Demandas aparecem no Linear assim que identificadas, mesmo quando ainda faltam d
 
 Ao sincronizar uma demanda, o serviço aplica as labels `Tipo: Funcionalidade`, `Tipo: Bug`, `Tipo: Melhoria` ou `Tipo: Alteração`, além de `Aguardando contexto` quando a demanda ainda precisa de detalhes. O card é associado ao projeto do Linear configurado, sem criar uma label de projeto. Em refinamentos, o serviço remove antigas labels `Projeto: ...` criadas por versões anteriores e preserva as demais labels adicionadas manualmente.
 
-Os cards usam um modelo editorial curto: objetivo/escopo, requisitos confirmados, dúvidas pendentes e contexto/decisões. Seções opcionais sem conteúdo são omitidas. O agente registra pedidos e decisões das conversas sem propor soluções de implementação nem criar critérios de aceite. O título costuma ter 5–12 palavras; o resumo, 2–3 frases; requisitos e dúvidas ficam limitados ao conteúdo confirmado. O sistema limita o título a 140 caracteres, o resumo a 1.800, os requisitos a 8 e as dúvidas a 4. A análise Codex é factual: descreve o estado atual comprovado no repositório, arquivos envolvidos, evidências observadas e lacunas ou riscos existentes, sem recomendações, plano ou testes propostos.
+Os cards usam um modelo editorial curto: objetivo/escopo, requisitos confirmados, dúvidas pendentes, contexto/decisões e, quando houver, andamento recente. Atualizações alteram requisitos e dúvidas por adição ou remoção explícita; as últimas três notas de andamento ficam em seção própria. Relações incertas criam um card separado, registram uma relação `related` no Linear quando os dois cards existem e incluem o motivo no card novo. Seções opcionais sem conteúdo são omitidas. O agente registra pedidos e decisões sem propor soluções de implementação nem criar critérios de aceite. O sistema limita o título a 140 caracteres, o resumo a 1.800, os requisitos a 8 e as dúvidas a 4. A análise Codex é factual: descreve o estado atual comprovado no repositório, arquivos envolvidos, evidências observadas e lacunas ou riscos existentes, sem recomendações, plano ou testes propostos.
+
+O worker consulta os estados dos cards do Linear a cada `LINEAR_STATE_SYNC_INTERVAL_MS` (padrão de 10 minutos). Cards concluídos e cancelados não entram nos candidatos para atualização. A interpretação prioriza até 25 demandas da conversa atual e considera até 10 de outras conversas do mesmo projeto; para comparar identidade, cada candidata pode incluir até três trechos recentes. Mensagens de contexto são limitadas por `RECENT_CONTEXT_HOURS` (padrão de 24 horas).
 
 ### Codex CLI
 

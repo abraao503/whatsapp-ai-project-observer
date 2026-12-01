@@ -21,6 +21,8 @@ export interface LinearDemand {
   openQuestions: string[];
   demandContext: string;
   technicalAnalysis: string;
+  progressNotes: Array<{ text: string; sentAt: string }>;
+  possibleRelations: Array<{ identifier: string | null; title: string; reason: string }>;
   linearIssueId: string | null;
 }
 
@@ -29,6 +31,19 @@ export interface LinearIssue {
   identifier: string;
   url: string;
   title: string;
+  stateType: string;
+}
+
+interface LinearIssuePayload {
+  id: string;
+  identifier: string;
+  url: string;
+  title: string;
+  state: { type: string } | null;
+}
+
+function mapLinearIssue(issue: LinearIssuePayload): LinearIssue {
+  return { id: issue.id, identifier: issue.identifier, url: issue.url, title: issue.title, stateType: issue.state?.type ?? '' };
 }
 
 interface LinearFileUpload {
@@ -190,6 +205,9 @@ export function buildLinearDescription(demand: LinearDemand, project: LinearProj
     textSection('Objetivo e escopo', demand.summary),
     listSection('Requisitos', demand.requirements),
     listSection('Dúvidas pendentes', demand.openQuestions),
+    listSection('Andamento', demand.progressNotes.slice(-3).map((note) => `${note.sentAt}: ${note.text}`)),
+    listSection('Possível relação', demand.possibleRelations.map((relation) =>
+      `${relation.identifier ? `${relation.identifier}: ` : ''}${relation.title} — ${relation.reason}`)),
     textSection('Contexto e decisões', demand.demandContext),
     textSection('Análise técnica (Codex)', demand.technicalAnalysis),
     markerFor(demand.id)
@@ -292,7 +310,7 @@ async function findExistingIssue(
 ): Promise<LinearIssue | null> {
   const query = `query FindObserverIssue($filter: IssueFilter!) {
     issues(filter: $filter, first: 10) {
-      nodes { id identifier title url description }
+      nodes { id identifier title url description state { type } }
     }
   }`;
   const filter: Record<string, unknown> = {
@@ -301,11 +319,11 @@ async function findExistingIssue(
   };
   if (project.linearProjectId) filter.project = { id: { eq: project.linearProjectId } };
   const data = await graphql<{
-    issues: { nodes: Array<LinearIssue & { description: string | null }> };
+    issues: { nodes: Array<LinearIssuePayload & { description: string | null }> };
   }>(query, { filter });
   const issue = data.issues.nodes.find((candidate) => candidate.description?.includes(markerFor(demandId)));
   if (!issue) return null;
-  return { id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url };
+  return mapLinearIssue(issue);
 }
 
 export async function createOrUpdateIssue(
@@ -323,11 +341,11 @@ export async function createOrUpdateIssue(
 
   if (issueId) {
     const data = await graphql<{
-      issueUpdate: { success: boolean; issue: LinearIssue | null };
+      issueUpdate: { success: boolean; issue: LinearIssuePayload | null };
     }>(
       `mutation UpdateObserverIssue($id: String!, $input: IssueUpdateInput!) {
         issueUpdate(id: $id, input: $input) {
-          success issue { id identifier title url }
+          success issue { id identifier title url state { type } }
         }
       }`,
       { id: issueId, input: { title: demand.title, description } }
@@ -336,7 +354,7 @@ export async function createOrUpdateIssue(
       throw new Error(`Linear não confirmou atualização da demanda ${demand.id}`);
     }
     await syncIssueLabels(issueId, labels);
-    return data.issueUpdate.issue;
+    return mapLinearIssue(data.issueUpdate.issue);
   }
 
   const input: Record<string, unknown> = {
@@ -348,11 +366,11 @@ export async function createOrUpdateIssue(
   };
   if (project.linearProjectId) input.projectId = project.linearProjectId;
   const data = await graphql<{
-    issueCreate: { success: boolean; issue: LinearIssue | null };
+    issueCreate: { success: boolean; issue: LinearIssuePayload | null };
   }>(
     `mutation CreateObserverIssue($input: IssueCreateInput!) {
       issueCreate(input: $input) {
-        success issue { id identifier title url }
+        success issue { id identifier title url state { type } }
       }
     }`,
     { input }
@@ -360,5 +378,41 @@ export async function createOrUpdateIssue(
   if (!data.issueCreate.success || !data.issueCreate.issue) {
     throw new Error(`Linear não confirmou criação da demanda ${demand.id}`);
   }
-  return data.issueCreate.issue;
+  return mapLinearIssue(data.issueCreate.issue);
+}
+
+export async function fetchLinearIssueStates(issueIds: string[]): Promise<Map<string, string | null>> {
+  const ids = [...new Set(issueIds)].filter(Boolean).slice(0, 100);
+  if (!ids.length) return new Map();
+  const data = await graphql<{
+    issues: { nodes: Array<{ id: string; state: { type: string } | null }> };
+  }>(
+    `query ObserverIssueStates($ids: [String!]!) {
+      issues(filter: { id: { in: $ids } }, first: 100) { nodes { id state { type } } }
+    }`,
+    { ids }
+  );
+  return new Map(data.issues.nodes.map((issue) => [issue.id, issue.state?.type ?? null]));
+}
+
+export async function createRelatedIssueRelation(issueId: string, relatedIssueId: string): Promise<string> {
+  const existingIssues = await graphql<{ issues: { nodes: Array<{ id: string }> } }>(
+    `query ObserverRelationCandidates($ids: [String!]!) {
+      issues(filter: { id: { in: $ids } }, first: 2) { nodes { id } }
+    }`,
+    { ids: [issueId, relatedIssueId] }
+  );
+  if (new Set(existingIssues.issues.nodes.map((issue) => issue.id)).size !== 2) return '';
+  const data = await graphql<{
+    issueRelationCreate: { success: boolean; issueRelation: { id: string } | null };
+  }>(
+    `mutation CreateObserverRelatedIssue($input: IssueRelationCreateInput!) {
+      issueRelationCreate(input: $input) { success issueRelation { id } }
+    }`,
+    { input: { issueId, relatedIssueId, type: 'related' } }
+  );
+  if (!data.issueRelationCreate.success || !data.issueRelationCreate.issueRelation?.id) {
+    throw new Error('Linear não confirmou a relação entre as demandas');
+  }
+  return data.issueRelationCreate.issueRelation.id;
 }

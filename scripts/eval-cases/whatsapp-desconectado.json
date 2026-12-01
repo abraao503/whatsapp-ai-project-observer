@@ -1,0 +1,26 @@
+{
+  "name": "WhatsApp desconectado: IA e automação distintas",
+  "context": {
+    "conversation": { "provider": "evolution", "instance": "synthetic", "remoteJid": "synthetic-conversation-2", "summary": "", "decisions": [] },
+    "recentMessages": [],
+    "projects": [{
+      "id": 1,
+      "name": "CRM de atendimento",
+      "description": "CRM de atendimento com integração WhatsApp, respostas por IA e automações por etapa.",
+      "technicalInstructions": "",
+      "demands": [
+        { "id": 54, "version": 1, "title": "Parar respostas da IA quando o WhatsApp desconectar", "summary": "A IA não deve continuar respondendo clientes quando a conexão WhatsApp estiver desconectada.", "type": "bug", "status": "ready", "linearStateType": "started", "origin": "this_conversation", "requirements": ["Interromper as respostas automáticas da IA"], "openQuestions": [], "linearIdentifier": "ABR-54", "createdAt": "2026-10-01T10:00:00.000Z", "updatedAt": "2026-11-20T12:00:00.000Z", "evidenceExcerpts": [{ "sentAt": "2026-11-20T12:00:00.000Z", "sender": "Cliente", "text": "Quando desconecta, a IA ainda responde o cliente." }] },
+        { "id": 59, "version": 2, "title": "Parar automações de etapa com WhatsApp desconectado", "summary": "Automações de etapa não devem disparar quando a conexão WhatsApp estiver desconectada.", "type": "bug", "status": "ready", "linearStateType": "started", "origin": "other_conversation", "requirements": ["Bloquear automações de etapa"], "openQuestions": [], "linearIdentifier": "ABR-59", "createdAt": "2026-10-02T10:00:00.000Z", "updatedAt": "2026-11-18T12:00:00.000Z", "evidenceExcerpts": [{ "sentAt": "2026-11-18T12:00:00.000Z", "sender": "Cliente", "text": "O webhook da etapa ainda dispara sem conexão WhatsApp." }] }
+      ]
+    }],
+    "batchMessages": [
+      { "id": "5401", "sentAt": "2026-11-30T11:00:00.000Z", "sender": "Cliente", "fromMe": false, "kind": "text", "text": "Com o WhatsApp desconectado, a IA continua respondendo os clientes; deve parar de responder enquanto estiver offline." },
+      { "id": "5901", "sentAt": "2026-11-30T11:01:00.000Z", "sender": "Cliente", "fromMe": false, "kind": "text", "text": "Mesmo desconectado, o avanço de etapa dispara a automação e o webhook; esse gatilho deve ser bloqueado." }
+    ],
+    "videoFrames": []
+  },
+  "expected": [
+    { "evidenceMessageIds": ["5401"], "action": "update", "demandId": 54, "demandRelation": "same_existing", "contextMustNotMention": ["webhook", "avanço de etapa"] },
+    { "evidenceMessageIds": ["5901"], "action": "update", "demandId": 59, "demandRelation": "same_existing", "contextMustNotMention": ["respostas da ia", "responder os clientes"] }
+  ]
+}

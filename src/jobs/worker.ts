@@ -3,7 +3,13 @@ import { inTransaction, pool, recordError, safeErrorMessage } from '../db/index.
 import { retryDelayMs } from '../batching.js';
 import { processBatchInterpretation } from '../modules/demands.js';
 import { analyzeRepository, updateRepositoryContext, type CodexTask } from '../modules/codex.js';
-import { createOrUpdateIssue, type LinearDemand, type LinearProject } from '../modules/linear.js';
+import {
+  createOrUpdateIssue,
+  createRelatedIssueRelation,
+  fetchLinearIssueStates,
+  type LinearDemand,
+  type LinearProject
+} from '../modules/linear.js';
 import { syncDemandMediaToLinear } from '../modules/media-evidence.js';
 import { interpreterStatus, validateCodexAccess } from '../modules/interpreter.js';
 import { downloadWhatsappMedia, MediaDownloadHttpError, MediaUnavailableError } from '../modules/whatsapp-media.js';
@@ -230,6 +236,8 @@ async function claimLinearDemand(): Promise<ClaimedLinearDemand | null> {
       linear_issue_id: string | null;
       linear_issue_identifier: string | null;
       linear_issue_url: string | null;
+      progress_notes: Array<{ text: string; sentAt: string }>;
+      possible_relations: Array<{ identifier: string | null; title: string; reason: string }>;
       linear_sync_revision: number;
       project_name: string;
       linear_team_id: string;
@@ -241,7 +249,13 @@ async function claimLinearDemand(): Promise<ClaimedLinearDemand | null> {
        RETURNING d.id, d.project_id, d.title, d.summary, d.demand_type, d.status,
          d.requirements, d.open_questions, d.conversation_context,
          d.technical_analysis, d.version, d.linear_issue_id, d.linear_issue_identifier,
-         d.linear_issue_url, d.linear_sync_revision, p.name AS project_name,
+         d.linear_issue_url, d.progress_notes,
+         COALESCE((SELECT json_agg(json_build_object(
+           'identifier', related.linear_issue_identifier, 'title', related.title, 'reason', dr.reason
+         ) ORDER BY dr.created_at) FROM demand_relations dr
+           JOIN demands related ON related.id = dr.related_demand_id
+           WHERE dr.demand_id = d.id AND dr.status <> 'skipped'), '[]'::json) AS possible_relations,
+         d.linear_sync_revision, p.name AS project_name,
          p.linear_team_id, p.linear_project_id`,
       [row.id]
     );
@@ -259,6 +273,8 @@ async function claimLinearDemand(): Promise<ClaimedLinearDemand | null> {
       openQuestions: item.open_questions,
       demandContext: item.conversation_context,
       technicalAnalysis: item.technical_analysis,
+      progressNotes: item.progress_notes ?? [],
+      possibleRelations: item.possible_relations ?? [],
       linearIssueId: item.linear_issue_id,
       linearIssueIdentifier: item.linear_issue_identifier,
       linearIssueUrl: item.linear_issue_url,
@@ -272,6 +288,73 @@ async function claimLinearDemand(): Promise<ClaimedLinearDemand | null> {
   });
 }
 
+async function syncPendingDemandRelations(): Promise<void> {
+  while (true) {
+    const pending = await pool.query<{
+      demand_id: number;
+      related_demand_id: number;
+      linear_issue_id: string;
+      related_linear_issue_id: string;
+    }>(
+      `SELECT dr.demand_id, dr.related_demand_id,
+         source.linear_issue_id, related.linear_issue_id AS related_linear_issue_id
+       FROM demand_relations dr
+       JOIN demands source ON source.id = dr.demand_id
+       JOIN demands related ON related.id = dr.related_demand_id
+       WHERE dr.status = 'pending' AND source.linear_issue_id IS NOT NULL
+         AND related.linear_issue_id IS NOT NULL
+       ORDER BY dr.created_at LIMIT 100`
+    );
+    if (!pending.rows.length) return;
+    for (const relation of pending.rows) {
+      const linearRelationId = await createRelatedIssueRelation(relation.linear_issue_id, relation.related_linear_issue_id);
+      if (linearRelationId) {
+        await pool.query(
+          `UPDATE demand_relations SET status = 'linked', linear_relation_id = $3
+           WHERE demand_id = $1 AND related_demand_id = $2 AND status = 'pending'`,
+          [relation.demand_id, relation.related_demand_id, linearRelationId]
+        );
+      } else {
+        await inTransaction(async (client) => {
+          await client.query(
+            `UPDATE demand_relations SET status = 'skipped'
+             WHERE demand_id = $1 AND related_demand_id = $2 AND status = 'pending'`,
+            [relation.demand_id, relation.related_demand_id]
+          );
+          await client.query(
+            `UPDATE demands SET linear_sync_revision = linear_sync_revision + 1,
+               linear_sync_status = CASE WHEN linear_sync_status = 'syncing' THEN 'syncing' ELSE 'pending' END,
+               linear_next_attempt_at = now(), updated_at = now()
+             WHERE id = $1 AND linear_issue_id IS NOT NULL`,
+            [relation.demand_id]
+          );
+        });
+      }
+    }
+  }
+}
+
+async function syncLinearStates(): Promise<void> {
+  if (!config.linearApiKey) return;
+  const demands = await pool.query<{ id: number; linear_issue_id: string }>(
+    `SELECT id, linear_issue_id FROM demands
+     WHERE linear_issue_id IS NOT NULL
+       AND (linear_state_checked_at IS NULL OR linear_state_checked_at < now() - ($1::bigint * interval '1 millisecond'))
+     ORDER BY linear_state_checked_at NULLS FIRST, id LIMIT 100`,
+    [config.linearStateSyncIntervalMs]
+  );
+  if (!demands.rows.length) return;
+  const states = await fetchLinearIssueStates(demands.rows.map((row) => row.linear_issue_id));
+  for (const demand of demands.rows) {
+    const stateType = states.has(demand.linear_issue_id) ? states.get(demand.linear_issue_id) : 'deleted';
+    await pool.query(
+      `UPDATE demands SET linear_state_type = $2, linear_state_checked_at = now()
+       WHERE id = $1 AND linear_issue_id = $3`,
+      [demand.id, stateType, demand.linear_issue_id]
+    );
+  }
+}
+
 async function processLinearDemand(item: ClaimedLinearDemand): Promise<void> {
   try {
     const issue = await createOrUpdateIssue(item, item.project);
@@ -282,10 +365,22 @@ async function processLinearDemand(item: ClaimedLinearDemand): Promise<void> {
       const currentDemand = current.rows[0];
       await client.query(
         `UPDATE demands SET linear_issue_id = COALESCE(linear_issue_id, $2),
-           linear_issue_identifier = $3, linear_issue_url = $4, updated_at = now()
+           linear_issue_identifier = $3, linear_issue_url = $4,
+           linear_state_type = $5, linear_state_checked_at = now(), updated_at = now()
          WHERE id = $1`,
-        [item.id, issue.id, issue.identifier, issue.url]
+        [item.id, issue.id, issue.identifier, issue.url, issue.stateType]
       );
+      if (!item.linearIssueId) {
+        await client.query(
+          `UPDATE demands source SET linear_sync_revision = linear_sync_revision + 1,
+             linear_sync_status = CASE WHEN linear_sync_status = 'syncing' THEN 'syncing' ELSE 'pending' END,
+             linear_next_attempt_at = now(), updated_at = now()
+           FROM demand_relations dr
+           WHERE dr.demand_id = source.id AND dr.related_demand_id = $1
+             AND source.id <> $1 AND source.linear_issue_id IS NOT NULL`,
+          [item.id]
+        );
+      }
       if (currentDemand?.version === item.version && currentDemand.status === 'ready') {
         await client.query(
           `UPDATE codex_jobs SET status = 'superseded', completed_at = now()
@@ -300,6 +395,7 @@ async function processLinearDemand(item: ClaimedLinearDemand): Promise<void> {
       }
     });
     await syncDemandMediaToLinear(item.id, issue.id);
+    await syncPendingDemandRelations();
     await pool.query(
       `UPDATE demands SET linear_synced_revision = GREATEST(linear_synced_revision, $2),
          linear_sync_status = CASE WHEN linear_sync_revision > $2 THEN 'pending' ELSE 'synced' END,
@@ -467,6 +563,7 @@ export function startWorker(): { stop: () => void } {
   let activeMediaDownloads = 0;
   let activeCodex = 0;
   let activeLinear = false;
+  let linearStateSyncBusy = false;
   let lastCodexValidation = Date.now();
   let lastCleanup = 0;
   let repositorySyncBusy = false;
@@ -513,6 +610,18 @@ export function startWorker(): { stop: () => void } {
       }
     } finally {
       repositorySyncBusy = false;
+    }
+  };
+
+  const runLinearStateSync = async () => {
+    if (linearStateSyncBusy || stopping || !config.linearApiKey) return;
+    linearStateSyncBusy = true;
+    try {
+      await syncLinearStates();
+    } catch (error) {
+      await recordError('linear-state-sync', error);
+    } finally {
+      linearStateSyncBusy = false;
     }
   };
 
@@ -584,13 +693,16 @@ export function startWorker(): { stop: () => void } {
 
   const timer = setInterval(() => { void tick(); }, config.workerPollMs);
   const repositorySyncTimer = setInterval(() => { void syncRepositories(); }, config.repositorySyncIntervalMs);
+  const linearStateSyncTimer = setInterval(() => { void runLinearStateSync(); }, config.linearStateSyncIntervalMs);
   void tick();
   void syncRepositories();
+  void runLinearStateSync();
   return {
     stop: () => {
       stopping = true;
       clearInterval(timer);
       clearInterval(repositorySyncTimer);
+      clearInterval(linearStateSyncTimer);
     }
   };
 }

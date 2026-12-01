@@ -107,6 +107,9 @@ CREATE TABLE IF NOT EXISTS demands (
   linear_issue_id TEXT,
   linear_issue_identifier TEXT,
   linear_issue_url TEXT,
+  linear_state_type TEXT,
+  linear_state_checked_at TIMESTAMPTZ,
+  origin_conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
   linear_sync_status TEXT NOT NULL DEFAULT 'not_ready',
   linear_sync_revision INTEGER NOT NULL DEFAULT 0,
   linear_synced_revision INTEGER NOT NULL DEFAULT 0,
@@ -115,15 +118,32 @@ CREATE TABLE IF NOT EXISTS demands (
   linear_next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   linear_error TEXT,
   technical_analysis TEXT NOT NULL DEFAULT '',
+  progress_notes JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE demands ADD COLUMN IF NOT EXISTS linear_state_type TEXT;
+ALTER TABLE demands ADD COLUMN IF NOT EXISTS linear_state_checked_at TIMESTAMPTZ;
+ALTER TABLE demands ADD COLUMN IF NOT EXISTS origin_conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL;
+ALTER TABLE demands ADD COLUMN IF NOT EXISTS progress_notes JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE TABLE IF NOT EXISTS demand_messages (
   demand_id BIGINT NOT NULL REFERENCES demands(id) ON DELETE CASCADE,
   message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (demand_id, message_id)
+);
+
+CREATE TABLE IF NOT EXISTS demand_relations (
+  demand_id BIGINT NOT NULL REFERENCES demands(id) ON DELETE CASCADE,
+  related_demand_id BIGINT NOT NULL REFERENCES demands(id) ON DELETE CASCADE,
+  reason TEXT NOT NULL,
+  linear_relation_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (demand_id, related_demand_id),
+  CHECK (demand_id <> related_demand_id)
 );
 
 CREATE TABLE IF NOT EXISTS demand_media (
@@ -175,6 +195,8 @@ CREATE INDEX IF NOT EXISTS media_download_jobs_ready_idx ON media_download_jobs(
 CREATE INDEX IF NOT EXISTS messages_conversation_time_idx ON messages(conversation_id, sent_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS demands_project_status_idx ON demands(project_id, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS demands_linear_sync_idx ON demands(linear_sync_status, updated_at);
+CREATE INDEX IF NOT EXISTS demands_linear_state_idx ON demands(linear_state_checked_at) WHERE linear_issue_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS demand_relations_pending_idx ON demand_relations(status, created_at);
 CREATE INDEX IF NOT EXISTS demand_media_status_idx ON demand_media(demand_id, status);
 CREATE INDEX IF NOT EXISTS codex_jobs_ready_idx ON codex_jobs(status, next_attempt_at, created_at, id);
 CREATE INDEX IF NOT EXISTS app_errors_recent_idx ON app_errors(created_at DESC);

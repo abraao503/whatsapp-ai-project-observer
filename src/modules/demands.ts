@@ -41,6 +41,14 @@ interface ExistingDemand {
   openQuestions: string[];
   demandContext: string;
   linearIssueId: string | null;
+  linearIssueIdentifier: string | null;
+  linearStateType: string | null;
+  originConversationId: number | null;
+  origin: 'this_conversation' | 'other_conversation';
+  createdAt: string;
+  updatedAt: string;
+  evidenceExcerpts: Array<{ sentAt: string; sender: string; text: string }>;
+  progressNotes: Array<{ text: string; sentAt: string }>;
   linearSyncStatus: string;
   linearSyncRevision: number;
   technicalAnalysis: string;
@@ -309,17 +317,71 @@ async function buildContext(batch: BatchRow, messages: StoredMessage[]): Promise
       open_questions: string[];
       conversation_context: string;
       linear_issue_id: string | null;
+      linear_issue_identifier: string | null;
+      linear_state_type: string | null;
+      origin_conversation_id: number | null;
+      is_current_conversation: boolean;
+      created_at: Date;
+      updated_at: Date;
       linear_sync_status: string;
       linear_sync_revision: number;
       technical_analysis: string;
+      progress_notes: Array<{ text: string; sentAt: string }>;
     }>(
-      `SELECT id, version, title, summary, demand_type, status, requirements,
-         open_questions, conversation_context, linear_issue_id,
-         linear_sync_status, linear_sync_revision, technical_analysis
-       FROM demands WHERE project_id = $1 AND status <> 'cancelled'
-       ORDER BY updated_at DESC LIMIT 40`,
-      [project.id]
+      `WITH classified AS (
+         SELECT d.*,
+           (COALESCE(d.origin_conversation_id = $2, false) OR EXISTS (
+             SELECT 1 FROM demand_messages dm JOIN messages m ON m.id = dm.message_id
+             WHERE dm.demand_id = d.id AND m.conversation_id = $2
+           )) AS is_current_conversation
+         FROM demands d
+         WHERE d.project_id = $1 AND d.status <> 'cancelled'
+           AND COALESCE(d.linear_state_type, '') NOT IN ('completed', 'canceled', 'deleted')
+       ), ranked AS (
+         SELECT classified.*, ROW_NUMBER() OVER (
+           PARTITION BY is_current_conversation ORDER BY updated_at DESC, id DESC
+         ) AS candidate_position
+         FROM classified
+       )
+       SELECT id, version, title, summary, demand_type, status, requirements,
+         open_questions, conversation_context, linear_issue_id, linear_issue_identifier,
+         linear_state_type, origin_conversation_id, created_at, updated_at, progress_notes,
+         linear_sync_status, linear_sync_revision, technical_analysis, is_current_conversation
+       FROM ranked
+       WHERE (is_current_conversation AND candidate_position <= 25)
+          OR (NOT is_current_conversation AND candidate_position <= 10)
+       ORDER BY is_current_conversation DESC, updated_at DESC, id DESC`,
+      [project.id, batch.conversation_id]
     );
+    const excerptsByDemand = new Map<number, ExistingDemand['evidenceExcerpts']>();
+    const candidateIds = demandResult.rows.map((row) => row.id);
+    if (candidateIds.length) {
+      const excerpts = await pool.query<{
+        demand_id: number;
+        sent_at: Date;
+        sender: string;
+        text: string;
+      }>(
+        `WITH ranked AS (
+           SELECT dm.demand_id, m.sent_at,
+             CASE WHEN m.from_me THEN 'Operador' ELSE COALESCE(NULLIF(BTRIM(m.sender_name), ''), 'Cliente') END AS sender,
+             LEFT(COALESCE(NULLIF(BTRIM(m.transcript), ''), NULLIF(BTRIM(m.text), '')), 200) AS text,
+             ROW_NUMBER() OVER (PARTITION BY dm.demand_id ORDER BY m.sent_at DESC, m.id DESC) AS position
+           FROM demand_messages dm JOIN messages m ON m.id = dm.message_id
+           WHERE dm.demand_id = ANY($1::bigint[])
+             AND COALESCE(NULLIF(BTRIM(m.transcript), ''), NULLIF(BTRIM(m.text), '')) IS NOT NULL
+             AND BTRIM(COALESCE(NULLIF(BTRIM(m.transcript), ''), NULLIF(BTRIM(m.text), ''))) <> ''
+         )
+         SELECT demand_id, sent_at, sender, text FROM ranked WHERE position <= 3
+         ORDER BY demand_id, sent_at DESC`,
+        [candidateIds]
+      );
+      for (const row of excerpts.rows) {
+        const list = excerptsByDemand.get(row.demand_id) ?? [];
+        list.push({ sentAt: row.sent_at.toISOString(), sender: row.sender, text: row.text });
+        excerptsByDemand.set(row.demand_id, list);
+      }
+    }
     const projectDemands = demandResult.rows.map((row): ExistingDemand => ({
       id: row.id,
       version: row.version,
@@ -332,6 +394,14 @@ async function buildContext(batch: BatchRow, messages: StoredMessage[]): Promise
       openQuestions: row.open_questions,
       demandContext: row.conversation_context,
       linearIssueId: row.linear_issue_id,
+      linearIssueIdentifier: row.linear_issue_identifier,
+      linearStateType: row.linear_state_type,
+      originConversationId: row.origin_conversation_id,
+      origin: row.is_current_conversation ? 'this_conversation' : 'other_conversation',
+      createdAt: row.created_at.toISOString(),
+      updatedAt: row.updated_at.toISOString(),
+      evidenceExcerpts: excerptsByDemand.get(row.id) ?? [],
+      progressNotes: row.progress_notes ?? [],
       linearSyncStatus: row.linear_sync_status,
       linearSyncRevision: row.linear_sync_revision,
       technicalAnalysis: row.technical_analysis
@@ -349,8 +419,14 @@ async function buildContext(batch: BatchRow, messages: StoredMessage[]): Promise
         summary: demand.summary,
         type: demand.type,
         status: demand.status,
+        linearStateType: demand.linearStateType,
+        origin: demand.origin,
         requirements: demand.requirements,
-        openQuestions: demand.openQuestions
+        openQuestions: demand.openQuestions,
+        linearIdentifier: demand.linearIssueIdentifier,
+        createdAt: demand.createdAt,
+        updatedAt: demand.updatedAt,
+        evidenceExcerpts: demand.evidenceExcerpts
       }))
     });
   }
@@ -360,19 +436,21 @@ async function buildContext(batch: BatchRow, messages: StoredMessage[]): Promise
     text: string;
     transcript: string | null;
     kind: string;
+    sent_at: Date;
     sender_name: string;
     sender_jid: string;
     from_me: boolean;
   }>(
-    `SELECT m.id, m.text, m.transcript, m.kind, m.sender_name, m.sender_jid, m.from_me
+    `SELECT m.id, m.text, m.transcript, m.kind, m.sender_name, m.sender_jid, m.from_me, m.sent_at
      FROM messages m
      WHERE m.conversation_id = $1
        AND NOT EXISTS (
          SELECT 1 FROM batch_messages bm JOIN batches b ON b.id = bm.batch_id
          WHERE bm.message_id = m.id AND b.id >= $2
        )
+       AND m.sent_at >= now() - ($3::double precision * interval '1 hour')
      ORDER BY m.sent_at DESC, m.id DESC LIMIT 8`,
-    [batch.conversation_id, batch.id]
+    [batch.conversation_id, batch.id, config.recentContextHours]
   );
   const groupConversation = batch.remote_jid.endsWith('@g.us');
   const speaker = (fromMe: boolean) => fromMe
@@ -380,6 +458,7 @@ async function buildContext(batch: BatchRow, messages: StoredMessage[]): Promise
     : groupConversation ? 'Participante do grupo' : 'Cliente';
   const recentMessages = previous.rows.reverse().map((row) => ({
     id: String(row.id),
+    sentAt: row.sent_at.toISOString(),
     sender: speaker(row.from_me),
     fromMe: row.from_me,
     text: row.transcript || row.text || `[${row.kind}]`
@@ -446,41 +525,74 @@ async function upsertDemand(
   projectId: number,
   action: Interpretation['actions'][number],
   evidenceIds: string[],
-  demands: ExistingDemand[]
+  demands: ExistingDemand[],
+  originConversationId: number
 ): Promise<void> {
   const title = action.title.trim().slice(0, 140);
   const summary = action.summary.trim().slice(0, 1_800);
   const requirements = cleanList(action.requirements, 8, 400);
   const openQuestions = cleanList(action.openQuestions, 4, 300);
   const demandContext = action.demandContext.trim().slice(0, 400);
-  if (title.length < 6 || summary.length < 5 || action.confidence < 0.55) return;
-  if (!requirements.length && action.ready) return;
-  if (!requirements.length && summary.length < 30) return;
+  if (action.confidence < 0.55) return;
 
   let existing: ExistingDemand | undefined;
   if (action.demandId !== null) {
     existing = demands.find((demand) => demand.id === action.demandId && demand.projectId === projectId);
   }
-  const messageIds = evidenceIds.map((value) => BigInt(value));
   if (existing) {
     if (action.demandVersion !== null && action.demandVersion !== existing.version) {
       throw new Error(`A demanda ${existing.id} mudou durante a interpretação; o lote será reinterpretado`);
     }
-    const nextStatus = action.action === 'cancel' ? 'cancelled' : action.ready ? 'ready' : 'pending_context';
     const nextTitle = title || existing.title;
     const nextSummary = summary || existing.summary;
+    if (nextTitle.length < 6 || nextSummary.length < 5) return;
     const nextType = action.type || existing.type;
-    const nextRequirements = requirements.length ? requirements : existing.requirements;
+    const removals = cleanList(action.requirementsToRemove, 8, 400);
+    const nextRequirements = [...existing.requirements];
+    for (const removal of removals) {
+      const index = nextRequirements.findIndex((value) => value === removal);
+      if (index < 0) throw new Error(`O requisito a remover não existe na demanda ${existing.id}: ${removal}`);
+      nextRequirements.splice(index, 1);
+    }
+    for (const addition of cleanList(action.requirementsToAdd, 8, 400)) {
+      if (!nextRequirements.some((value) => value.toLocaleLowerCase() === addition.toLocaleLowerCase())) {
+        nextRequirements.push(addition);
+      }
+    }
+    if (nextRequirements.length > 8) {
+      throw new Error(`A demanda ${existing.id} excederia o limite de 8 requisitos; nenhum requisito foi descartado`);
+    }
+    const nextOpenQuestions = [...existing.openQuestions];
+    for (const resolved of cleanList(action.openQuestionsToResolve, 4, 300)) {
+      const index = nextOpenQuestions.findIndex((value) => value === resolved);
+      if (index < 0) throw new Error(`A dúvida a resolver não existe na demanda ${existing.id}: ${resolved}`);
+      nextOpenQuestions.splice(index, 1);
+    }
+    for (const addition of cleanList(action.openQuestionsToAdd, 4, 300)) {
+      if (!nextOpenQuestions.some((value) => value.toLocaleLowerCase() === addition.toLocaleLowerCase())) {
+        nextOpenQuestions.push(addition);
+      }
+    }
+    if (nextOpenQuestions.length > 4) {
+      throw new Error(`A demanda ${existing.id} excederia o limite de 4 dúvidas pendentes`);
+    }
     const nextDemandContext = demandContext || existing.demandContext;
+    const progressNote = action.progressNote.trim().slice(0, 300);
+    const repeatedProgressNote = existing.progressNotes.at(-1)?.text === progressNote;
+    const nextProgressNotes = progressNote && !repeatedProgressNote
+      ? [...existing.progressNotes, { text: progressNote, sentAt: new Date().toISOString() }].slice(-3)
+      : existing.progressNotes;
+    const nextStatus = action.action === 'cancel' ? 'cancelled' : action.ready ? 'ready' : existing.status;
     const changed = nextTitle !== existing.title || nextSummary !== existing.summary || nextType !== existing.type ||
       JSON.stringify(nextRequirements) !== JSON.stringify(existing.requirements) ||
-      JSON.stringify(openQuestions) !== JSON.stringify(existing.openQuestions) ||
-      nextStatus !== existing.status || nextDemandContext !== existing.demandContext;
+      JSON.stringify(nextOpenQuestions) !== JSON.stringify(existing.openQuestions) ||
+      nextStatus !== existing.status || nextDemandContext !== existing.demandContext ||
+      JSON.stringify(nextProgressNotes) !== JSON.stringify(existing.progressNotes);
     if (changed) {
       await client.query(
         `UPDATE demands SET title = $2, summary = $3, demand_type = $4, status = $5,
            requirements = $6::jsonb, acceptance_criteria = '[]'::jsonb, open_questions = $7::jsonb,
-           conversation_context = $8, version = version + 1,
+           conversation_context = $8, progress_notes = $9::jsonb, version = version + 1,
            technical_analysis = '',
            linear_sync_revision = linear_sync_revision + 1,
            linear_next_attempt_at = now(),
@@ -490,10 +602,9 @@ async function upsertDemand(
            END,
            updated_at = now()
          WHERE id = $1`,
-        [
-          existing.id, nextTitle, nextSummary, nextType, nextStatus,
-          JSON.stringify(nextRequirements), JSON.stringify(openQuestions), nextDemandContext
-        ]
+        [existing.id, nextTitle, nextSummary, nextType, nextStatus,
+          JSON.stringify(nextRequirements), JSON.stringify(nextOpenQuestions), nextDemandContext,
+          JSON.stringify(nextProgressNotes)]
       );
       existing.version += 1;
       existing.title = nextTitle;
@@ -501,10 +612,12 @@ async function upsertDemand(
       existing.type = nextType;
       existing.status = nextStatus;
       existing.requirements = nextRequirements;
-      existing.openQuestions = openQuestions;
+      existing.openQuestions = nextOpenQuestions;
       existing.demandContext = nextDemandContext;
+      existing.progressNotes = nextProgressNotes;
       existing.technicalAnalysis = '';
     }
+    const messageIds = evidenceIds.map((value) => BigInt(value));
     for (const messageId of messageIds) {
       await client.query(
         'INSERT INTO demand_messages(demand_id, message_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
@@ -515,20 +628,33 @@ async function upsertDemand(
     return;
   }
 
-  if (action.action !== 'new' || action.demandId !== null) return;
+  if (action.action !== 'new' || action.demandId !== null || title.length < 6 || summary.length < 5) return;
+  if (!requirements.length && action.ready) return;
+  if (!requirements.length && summary.length < 30) return;
+
+  const messageIds = evidenceIds.map((value) => BigInt(value));
   const nextStatus = action.ready ? 'ready' : 'pending_context';
   const created = await client.query<{ id: number }>(
     `INSERT INTO demands(
        project_id, title, summary, demand_type, status, requirements, acceptance_criteria,
-       open_questions, conversation_context, linear_sync_status, linear_sync_revision
-     ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, '[]'::jsonb, $7::jsonb, $8, $9, $10)
+       open_questions, conversation_context, origin_conversation_id, progress_notes, linear_sync_status, linear_sync_revision
+     ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, '[]'::jsonb, $7::jsonb, $8, $9, '[]'::jsonb, $10, $11)
      RETURNING id`,
     [
       projectId, title, summary, action.type, nextStatus,
-      JSON.stringify(requirements), JSON.stringify(openQuestions), demandContext, 'pending', 1
+      JSON.stringify(requirements), JSON.stringify(openQuestions), demandContext, originConversationId, 'pending', 1
     ]
   );
   const demandId = created.rows[0]!.id;
+  if (action.relatedDemandId !== null) {
+    const related = demands.find((demand) => demand.id === action.relatedDemandId && demand.projectId === projectId);
+    if (!related || related.id === demandId) throw new Error(`A relação da nova demanda aponta para um candidato inválido`);
+    await client.query(
+      `INSERT INTO demand_relations(demand_id, related_demand_id, reason)
+       VALUES ($1, $2, $3) ON CONFLICT (demand_id, related_demand_id) DO UPDATE SET reason = EXCLUDED.reason`,
+      [demandId, related.id, action.matchReason.trim().slice(0, 500)]
+    );
+  }
   for (const messageId of messageIds) {
     await client.query(
       'INSERT INTO demand_messages(demand_id, message_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
@@ -548,6 +674,14 @@ async function upsertDemand(
     openQuestions,
     demandContext,
     linearIssueId: null,
+    linearIssueIdentifier: null,
+    linearStateType: null,
+    originConversationId,
+    origin: 'this_conversation',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    evidenceExcerpts: [],
+    progressNotes: [],
     linearSyncStatus: 'pending',
     linearSyncRevision: 1,
     technicalAnalysis: ''
@@ -586,9 +720,15 @@ async function applyInterpretation(
         ? undefined
         : demands.find((demand) => demand.id === action.demandId && demand.projectId === projectId);
       if (action.demandId !== null && !target) continue;
-      if (target && seenDemandIds.has(target.id)) continue;
+      const relatedTarget = action.relatedDemandId === null
+        ? undefined
+        : demands.find((demand) => demand.id === action.relatedDemandId && demand.projectId === projectId);
+      if (action.relatedDemandId !== null && !relatedTarget) continue;
+      if (target && seenDemandIds.has(target.id)) {
+        throw new Error(`O lote contém mais de uma ação para a demanda ${target.id}; nenhuma foi descartada`);
+      }
       if (target) seenDemandIds.add(target.id);
-      await upsertDemand(client, projectId, action, evidence, demands);
+      await upsertDemand(client, projectId, action, evidence, demands, batch.conversation_id);
     }
 
     await client.query(

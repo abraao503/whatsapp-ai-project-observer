@@ -60,6 +60,8 @@ export const config = {
   maxParallelBatches: numberFromEnv('MAX_PARALLEL_BATCHES', 2),
   codexConcurrency: numberFromEnv('CODEX_CONCURRENCY', 1),
   repositorySyncIntervalMs: numberFromEnv('REPOSITORY_SYNC_INTERVAL_MS', 300_000, 60_000),
+  linearStateSyncIntervalMs: numberFromEnv('LINEAR_STATE_SYNC_INTERVAL_MS', 600_000, 60_000),
+  recentContextHours: numberFromEnv('RECENT_CONTEXT_HOURS', 24, 1),
   workerPollMs: numberFromEnv('WORKER_POLL_MS', 1_000),
   messageRetentionDays: numberFromEnv('MESSAGE_RETENTION_DAYS', 365, 0),
   maxAudioBytes: numberFromEnv('MAX_AUDIO_BYTES', 25_000_000),

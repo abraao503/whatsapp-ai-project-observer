@@ -1,0 +1,23 @@
+{
+  "name": "Publicação da correção é andamento",
+  "context": {
+    "conversation": { "provider": "evolution", "instance": "synthetic", "remoteJid": "synthetic-conversation-3", "summary": "", "decisions": [] },
+    "recentMessages": [],
+    "projects": [{
+      "id": 1,
+      "name": "CRM de atendimento",
+      "description": "CRM para equipes transferirem conversas entre filas e operadores.",
+      "technicalInstructions": "",
+      "demands": [
+        { "id": 61, "version": 4, "title": "Corrigir falha ao transferir atendimentos", "summary": "Corrigir a transferência de atendimentos entre filas sem perder o responsável atual.", "type": "bug", "status": "ready", "linearStateType": "started", "origin": "this_conversation", "requirements": ["Concluir a transferência para a fila de destino", "Preservar o histórico do atendimento"], "openQuestions": [], "linearIdentifier": "ABR-61", "createdAt": "2026-10-05T10:00:00.000Z", "updatedAt": "2026-11-28T12:00:00.000Z", "evidenceExcerpts": [{ "sentAt": "2026-11-28T12:00:00.000Z", "sender": "Cliente", "text": "Ao transferir, o atendimento não chega à fila de destino." }] }
+      ]
+    }],
+    "batchMessages": [
+      { "id": "6101", "sentAt": "2026-11-30T12:00:00.000Z", "sender": "Operador", "fromMe": true, "kind": "text", "text": "Publiquei a correção para a falha de transferência de atendimentos." }
+    ],
+    "videoFrames": []
+  },
+  "expected": [
+    { "evidenceMessageIds": ["6101"], "action": "update", "demandId": 61, "demandRelation": "same_existing", "progressNoteMustContain": "correção", "requirementsMustNotMention": ["publiquei", "correção"] }
+  ]
+}

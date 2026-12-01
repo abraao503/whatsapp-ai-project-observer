@@ -1,128 +1,117 @@
 import 'dotenv/config';
-import assert from 'node:assert/strict';
+import { readdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
 import type { Interpretation, ObserverContext } from '../src/modules/interpreter.js';
 import { interpret, validateCodexAccess } from '../src/modules/interpreter.js';
 
-const model = 'gpt-6-luna';
-
-function context(
-  messages: Array<{ id: string; sender: string; fromMe: boolean; text: string }>,
-  demands: ObserverContext['projects'][number]['demands'] = [],
-  summary = ''
-): ObserverContext {
-  return {
-    conversation: {
-      provider: 'evolution',
-      instance: 'synthetic-luna-evaluation',
-      remoteJid: '5511999999999@s.whatsapp.net',
-      summary,
-      decisions: []
-    },
-    recentMessages: [],
-    videoFrames: [],
-    projects: [{
-      id: 1,
-      name: '7agentes (avaliação)',
-      description: 'Sistema de atendimento com agente virtual, callbacks, encerramento de contatos e relatórios.',
-      technicalInstructions: '',
-      demands
-    }],
-    batchMessages: messages.map((message, index) => ({
-      ...message,
-      kind: 'text',
-      sentAt: new Date(Date.UTC(2026, 10, 1, 12, 0, index)).toISOString()
-    }))
-  };
+interface ExpectedAction {
+  evidenceMessageIds: string[];
+  action: 'new' | 'update';
+  demandId?: number;
+  demandRelation: 'same_existing' | 'new_independent' | 'related_uncertain';
+  contextMustNotMention?: string[];
+  progressNoteMustContain?: string;
+  requirementsMustNotMention?: string[];
 }
 
-function message(id: string, text: string, fromMe = false) {
-  return { id, sender: fromMe ? 'Operador' : 'Cliente', fromMe, text };
+interface EvalCase {
+  name: string;
+  context: ObserverContext;
+  expected: ExpectedAction[];
 }
 
-function readyActions(result: Interpretation) {
-  return result.actions.filter((action) => ['new', 'update'].includes(action.action) && action.ready);
+interface EvalResult {
+  name: string;
+  expected: string;
+  obtained: string;
+  passed: boolean;
+}
+
+function parseRuns(args: string[]): number {
+  const index = args.indexOf('--runs');
+  if (index < 0) return 1;
+  const runs = Number(args[index + 1]);
+  if (!Number.isSafeInteger(runs) || runs < 1 || runs > 20) {
+    throw new Error('--runs deve ser um inteiro entre 1 e 20');
+  }
+  return runs;
+}
+
+function summarizeActions(actions: Interpretation['actions']): string {
+  const actionable = actions.filter((action) => action.action === 'new' || action.action === 'update' || action.action === 'cancel');
+  if (!actionable.length) return 'nenhuma demanda';
+  return actionable.map((action) => {
+    const target = action.action === 'new' ? `nova/${action.demandRelation}`
+      : action.action === 'update' ? `update #${action.demandId}` : `cancel #${action.demandId}`;
+    const note = action.progressNote ? `; andamento: ${action.progressNote}` : '';
+    return `${target} [${action.evidenceMessageIds.join(',')}]${note}`;
+  }).join(' | ');
+}
+
+function evaluate(testCase: EvalCase, result: Interpretation): EvalResult {
+  const actionable = result.actions.filter((action) => action.action === 'new' || action.action === 'update' || action.action === 'cancel');
+  const used = new Set<number>();
+  let passed = true;
+  for (const expected of testCase.expected) {
+    const index = actionable.findIndex((action, candidateIndex) => !used.has(candidateIndex) &&
+      expected.evidenceMessageIds.some((id) => action.evidenceMessageIds.includes(id)));
+    if (index < 0) {
+      passed = false;
+      continue;
+    }
+    used.add(index);
+    const action = actionable[index]!;
+    if (action.action !== expected.action || action.demandRelation !== expected.demandRelation ||
+        (expected.demandId !== undefined && action.demandId !== expected.demandId) ||
+        (expected.contextMustNotMention ?? []).some((value) => action.demandContext.toLocaleLowerCase().includes(value.toLocaleLowerCase())) ||
+        (expected.requirementsMustNotMention ?? []).some((value) => action.requirementsToAdd.join(' ').toLocaleLowerCase().includes(value.toLocaleLowerCase())) ||
+        (expected.progressNoteMustContain !== undefined &&
+          !action.progressNote.toLocaleLowerCase().includes(expected.progressNoteMustContain.toLocaleLowerCase()))) {
+      passed = false;
+    }
+  }
+  if (used.size !== actionable.length) passed = false;
+  const expectedText = testCase.expected.map((action) =>
+    `${action.action}/${action.demandRelation}${action.demandId === undefined ? '' : ` #${action.demandId}`}`
+  ).join(' | ');
+  return { name: testCase.name, expected: expectedText, obtained: summarizeActions(result.actions), passed };
+}
+
+function pad(value: string, width: number): string {
+  const short = value.length > width ? `${value.slice(0, width - 1)}…` : value;
+  return short.padEnd(width);
 }
 
 async function main(): Promise<void> {
+  const runs = parseRuns(process.argv.slice(2));
+  const identityOnly = process.argv.includes('--identity-only');
+  const caseDirectory = path.resolve(process.cwd(), 'scripts/eval-cases');
+  const files = (await readdir(caseDirectory)).filter((file) => file.endsWith('.json')).sort();
+  let cases = await Promise.all(files.map(async (file) =>
+    JSON.parse(await readFile(path.join(caseDirectory, file), 'utf8')) as EvalCase
+  ));
+  if (identityOnly) cases = cases.filter((item) => item.name.toLocaleLowerCase().includes('mesmo módulo'));
+  if (!cases.length) throw new Error('Nenhum caso de avaliação foi encontrado');
+
   const status = await validateCodexAccess();
-  assert.equal(status.state, 'available', status.detail);
-  assert.equal(status.model, model);
+  if (status.state !== 'available') throw new Error(`Codex CLI indisponível (${status.state}): ${status.detail}`);
+  console.log(`Modelo: ${status.model} | Casos: ${cases.length} | Execuções: ${runs}`);
+  console.log(`${pad('Caso', 36)} ${pad('Esperado', 45)} ${pad('Obtido', 70)} Resultado`);
+  console.log('-'.repeat(165));
 
-  const existingClosureBehavior = {
-    id: 2429,
-    version: 8,
-    title: 'Encerrar contato quando a Clara retorna ENCERRADO',
-    summary: 'Quando a Clara retorna o status ENCERRADO, enviar ao cliente o texto de messages e finalizar o contato sem encaminhá-lo à fila.',
-    type: 'bug' as const,
-    status: 'ready',
-    requirements: [
-      'Enviar o texto de encerramento retornado pela Clara.',
-      'Finalizar o contato sem encaminhá-lo à fila.'
-    ],
-    openQuestions: []
-  };
-  const separateCallbackBug = await interpret(context([
-    message('570', 'Atendimentos em que o cliente some há mais de 24h ficam presos com a Clara; não consigo encerrar pelo callback. Com mensagem, 182 de 250 retornam 422 MESSAGE_DELIVERY_FAILED. Com messages vazio, a validação responde que o array precisa ter ao menos um item. O callback deve encerrar mesmo sem entrega ou quando messages estiver vazio.'),
-    message('571', 'Bom dia. Consigo', true)
-  ], [existingClosureBehavior], 'A demanda existente cobre o encerramento pelo status ENCERRADO retornado pela Clara.'));
-  assert.ok(separateCallbackBug.actions.some((action) =>
-    action.action === 'new' && action.demandId === null && action.demandRelation === 'new_independent'
-  ), `bug de callback deve ser separado do encerramento por status ENCERRADO: ${JSON.stringify(separateCallbackBug)}`);
-  assert.ok(!separateCallbackBug.actions.some((action) =>
-    action.action === 'update' && action.demandId === existingClosureBehavior.id
-  ), `semelhança de tema não deve fundir o bug com a demanda anterior: ${JSON.stringify(separateCallbackBug)}`);
-  if (process.argv.includes('--identity-only')) {
-    console.log(JSON.stringify({ model, case: 'bug distinto na mesma área', result: separateCallbackBug }, null, 2));
-    return;
+  const results: EvalResult[] = [];
+  for (let run = 1; run <= runs; run += 1) {
+    for (const testCase of cases) {
+      const result = await interpret(testCase.context);
+      const evaluated = evaluate(testCase, result);
+      results.push(evaluated);
+      console.log(`${pad(`${testCase.name} (${run}/${runs})`, 36)} ${pad(evaluated.expected, 45)} ${pad(evaluated.obtained, 70)} ${evaluated.passed ? 'PASSOU' : 'FALHOU'}`);
+    }
   }
-
-  const initial = await interpret(context([
-    message('101', 'Precisamos exportar os relatórios mensais da folha.'),
-    message('102', 'O arquivo deve ser CSV.'),
-    message('103', 'Preciso filtrar por data e funcionário.')
-  ]));
-  assert.ok(readyActions(initial).some((action) => action.action === 'new'), 'pedido claro deveria gerar uma demanda nova pronta');
-
-  const refined = await interpret(context([
-    message('201', 'Além do filtro por funcionário, inclua centro de custo.', true),
-    message('202', 'E mantenha os filtros escolhidos para a próxima consulta.')
-  ], [{
-    id: 4242,
-    version: 3,
-    title: 'Exportar relatórios da folha em CSV',
-    summary: 'Exportar relatórios da folha para CSV com filtros de período e funcionário.',
-    type: 'feature',
-    status: 'ready',
-    requirements: ['Exportar em CSV', 'Filtrar por período', 'Filtrar por funcionário'],
-    openQuestions: []
-  }], 'O cliente pediu exportação CSV da folha, com filtros por período e funcionário.'));
-  assert.ok(refined.actions.some((action) =>
-    action.action === 'update' && action.demandId === 4242 && action.demandVersion === 3 &&
-    action.demandRelation === 'same_existing' && action.matchReason.length >= 20
-  ), 'refinamento deveria apontar para o ID e a versão existentes');
-
-  const multiple = await interpret(context([
-    message('301', 'Na ficha do cliente, mostrar uma prévia dos anexos antes de baixar.'),
-    message('302', 'No fechamento, faturas canceladas estão duplicando o imposto; devem ser excluídas do cálculo.')
-  ]));
-  assert.ok(readyActions(multiple).length >= 2, 'duas solicitações independentes deveriam continuar separadas');
-
-  const vague = await interpret(context([
-    message('401', 'Oi, tudo bem? Sobre aquela tela, depois vemos com calma; por enquanto deixa assim.')
-  ]));
-  assert.equal(readyActions(vague).length, 0, 'mensagem vaga não deveria criar demanda pronta');
-
-  console.log(JSON.stringify({
-    model,
-    authentication: status.detail,
-    cases: [
-      { name: 'nova demanda clara', passed: true, result: initial },
-      { name: 'refinamento aponta para mesma demanda', passed: true, result: refined },
-      { name: 'bug distinto na mesma área não é fundido', passed: true, result: separateCallbackBug },
-      { name: 'duas demandas independentes no lote', passed: true, result: multiple },
-      { name: 'mensagem vaga ignorada', passed: true, result: vague }
-    ]
-  }, null, 2));
+  const passed = results.filter((result) => result.passed).length;
+  const accuracy = results.length ? (passed / results.length) * 100 : 0;
+  console.log(`\nAcurácia: ${passed}/${results.length} (${accuracy.toFixed(1)}%)`);
+  if (passed !== results.length) process.exitCode = 1;
 }
 
 main().catch((error) => {

@@ -1,0 +1,23 @@
+{
+  "name": "Mesmo módulo não prova a mesma demanda",
+  "context": {
+    "conversation": { "provider": "evolution", "instance": "synthetic", "remoteJid": "synthetic-conversation-5", "summary": "", "decisions": [] },
+    "recentMessages": [],
+    "projects": [{
+      "id": 1,
+      "name": "CRM de atendimento",
+      "description": "CRM com relatórios, filtros, exportação e painéis de acompanhamento.",
+      "technicalInstructions": "",
+      "demands": [
+        { "id": 4242, "version": 3, "title": "Exportar relatórios da folha em CSV", "summary": "Exportar relatórios da folha em CSV com filtros de período e funcionário.", "type": "feature", "status": "ready", "linearStateType": "started", "origin": "this_conversation", "requirements": ["Exportar em CSV", "Filtrar por período", "Filtrar por funcionário"], "openQuestions": [], "linearIdentifier": "ABR-4242", "createdAt": "2026-10-10T10:00:00.000Z", "updatedAt": "2026-11-15T12:00:00.000Z", "evidenceExcerpts": [{ "sentAt": "2026-11-15T12:00:00.000Z", "sender": "Cliente", "text": "Preciso exportar os relatórios com filtros de período e funcionário." }] }
+      ]
+    }],
+    "batchMessages": [
+      { "id": "4301", "sentAt": "2026-11-30T14:00:00.000Z", "sender": "Cliente", "fromMe": false, "kind": "text", "text": "Na tela do módulo de relatórios, o seletor de intervalo de datas deve abrir com a opção deste mês já selecionada e mostrar um calendário acessível por teclado." }
+    ],
+    "videoFrames": []
+  },
+  "expected": [
+    { "evidenceMessageIds": ["4301"], "action": "new", "demandRelation": "new_independent" }
+  ]
+}
