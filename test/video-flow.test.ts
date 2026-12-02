@@ -6,7 +6,7 @@ import test from 'node:test';
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 
-test('video webhook persists its media and retries interpretation without losing the video or repeating Whisper', {
+test('video webhook persists its media and retries interpretation without losing the video or repeating the transcription', {
   skip: !testDatabaseUrl && 'Configure TEST_DATABASE_URL para habilitar o teste PostgreSQL de vídeo.'
 }, async () => {
   if (!testDatabaseUrl) return;
@@ -28,15 +28,11 @@ test('video webhook persists its media and retries interpretation without losing
   const fixtureDirectory = await mkdtemp(path.join(tmpdir(), 'observer-video-flow-'));
   const ffmpeg = path.join(fixtureDirectory, 'ffmpeg');
   const ffprobe = path.join(fixtureDirectory, 'ffprobe');
-  const whisper = path.join(fixtureDirectory, 'whisper-cli');
   const codex = path.join(fixtureDirectory, 'codex');
-  const model = path.join(fixtureDirectory, 'whisper-model.bin');
   const codexLog = path.join(fixtureDirectory, 'codex.jsonl');
   const ffmpegLog = path.join(fixtureDirectory, 'ffmpeg.jsonl');
-  const whisperLog = path.join(fixtureDirectory, 'whisper.jsonl');
   const failMarker = path.join(fixtureDirectory, 'failed-once');
   const ffmpegFailMarker = path.join(fixtureDirectory, 'ffmpeg-failed-once');
-  await writeFile(model, 'fixture model');
   await writeFile(ffprobe, `#!/usr/bin/env node
 console.log(JSON.stringify({ format: { duration: '2' }, streams: [{ codec_type: 'video' }, { codec_type: 'audio' }] }));
 `);
@@ -50,12 +46,6 @@ if (args.includes('-map') && !fs.existsSync(${JSON.stringify(ffmpegFailMarker)})
   process.exit(1);
 }
 fs.writeFileSync(args.at(-1), args.at(-1).endsWith('.jpg') ? 'fixture frame' : 'fixture wav');
-`);
-  await writeFile(whisper, `#!/usr/bin/env node
-const fs = require('node:fs');
-const args = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(whisperLog)}, JSON.stringify(args) + '\\n');
-fs.writeFileSync(args[args.indexOf('--output-file') + 1] + '.txt', 'Clique no botão para exportar.');
 `);
   await writeFile(codex, `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -80,22 +70,26 @@ process.stdin.on('end', () => {
   console.log('model: ' + args[args.indexOf('--model') + 1]);
 });
 `);
-  for (const executable of [ffmpeg, ffprobe, whisper, codex]) await chmod(executable, 0o700);
+  for (const executable of [ffmpeg, ffprobe, codex]) await chmod(executable, 0o700);
 
-  const envNames = ['FFMPEG_CLI', 'FFPROBE_CLI', 'WHISPER_CPP_CLI', 'WHISPER_MODEL_PATH', 'CODEX_CLI', 'CODEX_HOME', 'WHISPER_LANGUAGE', 'WHISPER_THREADS'];
+  const envNames = ['FFMPEG_CLI', 'FFPROBE_CLI', 'CODEX_CLI', 'CODEX_HOME', 'OPENAI_API_KEY'];
   const original = Object.fromEntries(envNames.map((name) => [name, process.env[name]]));
   Object.assign(process.env, {
     FFMPEG_CLI: ffmpeg,
     FFPROBE_CLI: ffprobe,
-    WHISPER_CPP_CLI: whisper,
-    WHISPER_MODEL_PATH: model,
-    WHISPER_LANGUAGE: 'pt',
-    WHISPER_THREADS: '1',
+    OPENAI_API_KEY: 'test-openai-key',
     CODEX_CLI: codex,
     CODEX_HOME: fixtureDirectory
   });
 
   const originalFetch = globalThis.fetch;
+  let transcriptionCalls = 0;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url !== 'https://api.openai.com/v1/audio/transcriptions') throw new Error(`Chamada de rede inesperada: ${url}`);
+    transcriptionCalls += 1;
+    return new Response(JSON.stringify({ text: 'Clique no botão para exportar.' }), { status: 200 });
+  };
   let db: typeof import('../src/db/index.js') | undefined;
   let app: import('fastify').FastifyInstance | undefined;
   let worker: { stop: () => void } | undefined;
@@ -188,7 +182,7 @@ process.stdin.on('end', () => {
     assert.equal(calls[1]?.context.batchMessages[0]?.kind, 'video');
     assert.match(calls[1]?.context.batchMessages[0]?.text ?? '', /Fala identificada no vídeo/);
     assert.deepEqual(calls[1]?.context.videoFrames.map((frame) => frame.timestampSeconds), [0.5, 1.5]);
-    assert.equal((await readFile(whisperLog, 'utf8')).trim().split('\n').length, 1, 'retry reutiliza a transcrição persistida');
+    assert.equal(transcriptionCalls, 1, 'retry reutiliza a transcrição persistida');
     assert.equal((await readFile(ffmpegLog, 'utf8')).trim().split('\n').length, 6, 'o retry do Codex extrai quadros novos sem reextrair o áudio');
 
     await db.pool.query('UPDATE batches SET process_after = now() WHERE id = $1', [batch.rows[0]!.id]);

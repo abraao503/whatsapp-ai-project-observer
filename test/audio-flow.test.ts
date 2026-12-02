@@ -17,14 +17,11 @@ test('transcription failure preserves audio and records a retryable message stat
   process.env.ADMIN_PASSWORD = 'test-password';
   process.env.EVOLUTION_WEBHOOK_TOKEN = 'test-webhook-token';
   const fixtureDirectory = await mkdtemp(path.join(tmpdir(), 'observer-audio-test-'));
-  const modelPath = path.join(fixtureDirectory, 'model.bin');
   const fakeFfmpeg = path.join(fixtureDirectory, 'ffmpeg');
-  await writeFile(modelPath, 'test model');
-  await writeFile(fakeFfmpeg, '#!/bin/sh\necho "falha transitória de teste" >&2\nexit 1\n', { mode: 0o700 });
+  await writeFile(fakeFfmpeg, '#!/bin/sh\necho "ffmpeg não deveria rodar para áudio ogg" >&2\nexit 1\n', { mode: 0o700 });
   await chmod(fakeFfmpeg, 0o700);
-  process.env.WHISPER_MODEL_PATH = modelPath;
-  process.env.WHISPER_CPP_CLI = path.join(fixtureDirectory, 'unused-whisper-cli');
   process.env.FFMPEG_CLI = fakeFfmpeg;
+  process.env.OPENAI_API_KEY = 'test-openai-key';
 
   const originalFetch = globalThis.fetch;
   let db: typeof import('../src/db/index.js') | undefined;
@@ -35,7 +32,13 @@ test('transcription failure preserves audio and records a retryable message stat
   let previousWebhookState: unknown;
   let hadWebhookState = false;
 
-  globalThis.fetch = async (input) => { throw new Error(`Transcrição local não deveria chamar rede: ${String(input)}`); };
+  const transcriptionCalls: string[] = [];
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url !== 'https://api.openai.com/v1/audio/transcriptions') throw new Error(`Chamada de rede inesperada: ${url}`);
+    transcriptionCalls.push(url);
+    return new Response(JSON.stringify({ error: { message: 'falha transitória de teste' } }), { status: 503 });
+  };
 
   try {
     db = await import('../src/db/index.js');
@@ -101,8 +104,9 @@ test('transcription failure preserves audio and records a retryable message stat
     const { processBatchInterpretation } = await import('../src/modules/demands.js');
     await assert.rejects(
       processBatchInterpretation(batch.rows[0]!.id),
-      /ffmpeg saiu com código 1: falha transitória de teste/
+      /OpenAI transcrição HTTP 503: falha transitória de teste/
     );
+    assert.equal(transcriptionCalls.length, 1, 'o áudio ogg é enviado direto, sem conversão');
 
     const failed = await db.pool.query<{
       transcript_status: string; transcript_error: string | null; audio_base64: string | null;

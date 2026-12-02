@@ -28,8 +28,6 @@ test('mocked WhatsApp webhook persists a demand, creates a Linear card, then edi
   process.env.CODEX_MAX_ATTEMPTS = '1';
   const originalCodexCli = process.env.CODEX_CLI;
   const originalCodexHome = process.env.CODEX_HOME;
-  const previousTestClosedId = process.env.OBSERVER_TEST_CLOSED_ID;
-  const previousTestClosedVersion = process.env.OBSERVER_TEST_CLOSED_VERSION;
   const fixtureDirectory = await mkdtemp(path.join(tmpdir(), 'observer-flow-codex-'));
   const fakeCodex = path.join(fixtureDirectory, 'codex');
   const releaseFirst = path.join(fixtureDirectory, 'release-first');
@@ -54,6 +52,7 @@ process.stdin.on('end', async () => {
     const context = JSON.parse(match[1]);
     const project = context.projects[0];
     const prior = project.demands[0];
+    const filtersDemand = project.demands.find((item) => item.title === 'Exportar relatórios em Excel com filtros') ?? prior;
     const messages = context.batchMessages;
     const update = Boolean(prior && messages.some((item) => item.text.includes('Inclua filtros por data')));
     const makeAction = (message, title, summary, demandContext, requirements, existing = false) => ({
@@ -77,8 +76,12 @@ process.stdin.on('end', async () => {
     const progressNoteCase = messages.some((item) => item.text.includes('CASE_PROGRESS'));
     const forceClosedUpdate = messages.some((item) => item.text.includes('CASE_FORCE_CLOSED'));
     const duplicateTargetActions = messages.some((item) => item.text.includes('CASE_DUPLICATE_ACTION'));
-    const forcedClosedId = Number(process.env.OBSERVER_TEST_CLOSED_ID || 0);
-    const forcedClosedVersion = Number(process.env.OBSERVER_TEST_CLOSED_VERSION || 1);
+    // codexEnvironment() strips custom variables, so the closed-card target comes from a file in CODEX_HOME.
+    const forcedClosed = forceClosedUpdate
+      ? JSON.parse(fs.readFileSync(path.join(process.env.CODEX_HOME, 'closed-target.json'), 'utf8'))
+      : { id: 0, version: 1 };
+    const forcedClosedId = forcedClosed.id;
+    const forcedClosedVersion = forcedClosed.version;
     const separateDemands = messages.some((item) => item.text.includes('CASE_DEMANDA_DUPLICADA'));
     const result = forceClosedUpdate ? {
       conversationSummary: 'Tentativa simulada de atualizar card concluído.',
@@ -113,10 +116,10 @@ process.stdin.on('end', async () => {
     } : progressNoteCase ? {
       conversationSummary: 'O operador informou que a correção dos filtros foi publicada.',
       actions: [{
-        action: 'update', demandId: prior.id, demandVersion: prior.version,
+        action: 'update', demandId: filtersDemand.id, demandVersion: filtersDemand.version,
         demandRelation: 'same_existing', relatedDemandId: null,
         matchReason: 'A nota se refere aos filtros de planilha que já fazem parte da demanda apontada.',
-        projectId: project.id, projectRelevance: 'direct', title: '', summary: '', demandContext: '', type: prior.type,
+        projectId: project.id, projectRelevance: 'direct', title: '', summary: '', demandContext: '', type: filtersDemand.type,
         requirements: [], requirementsToAdd: [], requirementsToRemove: [],
         openQuestions: [], openQuestionsToAdd: [], openQuestionsToResolve: [],
         progressNote: 'Correção publicada para validar os filtros.',
@@ -156,10 +159,10 @@ process.stdin.on('end', async () => {
   process.env.CODEX_HOME = fixtureDirectory;
 
   const calls: Array<{ service: 'linear'; operation: string; body: Record<string, unknown> }> = [];
-  const linearLabels: Array<{ id: string; name: string }> = [];
+  const linearLabels: Array<{ id: string; name: string; color: string }> = [];
   const linearIssues = new Map<string, { id: string; identifier: string; url: string; title: string; state: { type: string } }>();
   let issueSequence = 42;
-  let issueLabels: Array<{ id: string; name: string }> = [];
+  let issueLabels: Array<{ id: string; name: string; color: string }> = [];
   const originalFetch = globalThis.fetch;
   let worker: { stop: () => void } | undefined;
   let app: import('fastify').FastifyInstance | undefined;
@@ -181,8 +184,8 @@ process.stdin.on('end', async () => {
         return new Response(JSON.stringify({ data: { issueLabels: { nodes: linearLabels } } }), { status: 200 });
       }
       if (query.includes('mutation CreateObserverLabel')) {
-        const input = (body.variables as { input: { name: string } }).input;
-        const label = { id: `label-${linearLabels.length + 1}`, name: input.name };
+        const input = (body.variables as { input: { name: string; color: string } }).input;
+        const label = { id: `label-${linearLabels.length + 1}`, name: input.name, color: input.color };
         linearLabels.push(label);
         return new Response(JSON.stringify({ data: { issueLabelCreate: { success: true, issueLabel: label } } }), { status: 200 });
       }
@@ -424,8 +427,7 @@ process.stdin.on('end', async () => {
     assert.ok(firstDemand);
     assert.equal(firstDemand.version, 2);
     assert.ok(calls.some((call) => call.service === 'linear' && call.operation === 'create'));
-    assert.deepEqual(issueLabels.map((label) => label.name).sort(),
-      ['Tipo: Funcionalidade', `Projeto: ${projectName}`].sort());
+    assert.deepEqual(issueLabels.map((label) => label.name), ['Tipo: Funcionalidade']);
 
     const updatedDemand = await waitFor(async () => {
       const result = await db!.pool.query<{
@@ -519,7 +521,7 @@ process.stdin.on('end', async () => {
       );
       return result.rows;
     }, (rows) => rows.length === 4 && rows.every((demand) => demand.linear_issue_id && demand.linear_sync_status === 'synced'), 'três novas demands sincronizadas no Linear');
-    const duplicateTitles = allDemands.filter((demand) => demand.title === 'Exportar relatórios em Excel');
+    const duplicateTitles = allDemands.filter((demand) => demand.title.startsWith('Exportar relatórios em Excel'));
     assert.equal(duplicateTitles.length, 2, 'uma ação new com título igual deve criar uma demanda independente');
     const duplicateDemand = duplicateTitles.find((demand) => demand.id !== firstDemand.id);
     assert.equal(duplicateDemand?.conversation_context, 'A equipe precisa das planilhas para fechar o mês.');
@@ -606,12 +608,12 @@ process.stdin.on('end', async () => {
       type: 'related'
     });
 
-    process.env.OBSERVER_TEST_CLOSED_ID = String(firstDemand.id);
     const completedDemandBeforeAttempt = await db.pool.query<{ version: number; requirements: string[] }>(
       'SELECT version, requirements FROM demands WHERE id = $1', [firstDemand.id]
     );
     const completedDemandVersion = completedDemandBeforeAttempt.rows[0]!.version;
-    process.env.OBSERVER_TEST_CLOSED_VERSION = String(completedDemandVersion);
+    await writeFile(path.join(fixtureDirectory, 'closed-target.json'),
+      JSON.stringify({ id: firstDemand.id, version: completedDemandVersion }));
     await db.pool.query(
       "UPDATE demands SET linear_state_type = 'completed', linear_state_checked_at = now() WHERE id = $1",
       [firstDemand.id]
@@ -706,9 +708,5 @@ process.stdin.on('end', async () => {
     else process.env.CODEX_CLI = originalCodexCli;
     if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = originalCodexHome;
-    if (previousTestClosedId === undefined) delete process.env.OBSERVER_TEST_CLOSED_ID;
-    else process.env.OBSERVER_TEST_CLOSED_ID = previousTestClosedId;
-    if (previousTestClosedVersion === undefined) delete process.env.OBSERVER_TEST_CLOSED_VERSION;
-    else process.env.OBSERVER_TEST_CLOSED_VERSION = previousTestClosedVersion;
   }
 });
