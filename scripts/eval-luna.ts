@@ -66,7 +66,7 @@ function evaluate(testCase: EvalCase, result: Interpretation): EvalResult {
     if (action.action !== expected.action || action.demandRelation !== expected.demandRelation ||
         (expected.demandId !== undefined && action.demandId !== expected.demandId) ||
         (expected.contextMustNotMention ?? []).some((value) => action.demandContext.toLocaleLowerCase().includes(value.toLocaleLowerCase())) ||
-        (expected.requirementsMustNotMention ?? []).some((value) => action.requirementsToAdd.join(' ').toLocaleLowerCase().includes(value.toLocaleLowerCase())) ||
+        (expected.requirementsMustNotMention ?? []).some((value) => [...action.requirements, ...action.requirementsToAdd].join(' ').toLocaleLowerCase().includes(value.toLocaleLowerCase())) ||
         (expected.requirementsToRemove !== undefined &&
           JSON.stringify(action.requirementsToRemove.map((id) => id.trim().toUpperCase()).sort()) !==
           JSON.stringify([...expected.requirementsToRemove].sort())) ||
@@ -96,6 +96,9 @@ async function main(): Promise<void> {
     JSON.parse(await readFile(path.join(caseDirectory, file), 'utf8')) as EvalCase
   ));
   if (identityOnly) cases = cases.filter((item) => item.name.toLocaleLowerCase().includes('mesmo módulo'));
+  const caseIndex = process.argv.indexOf('--case');
+  const caseFilter = caseIndex >= 0 ? process.argv[caseIndex + 1]?.toLocaleLowerCase() : undefined;
+  if (caseFilter) cases = cases.filter((item) => item.name.toLocaleLowerCase().includes(caseFilter));
   if (!cases.length) throw new Error('Nenhum caso de avaliação foi encontrado');
 
   const status = await validateCodexAccess();

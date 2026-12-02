@@ -324,7 +324,8 @@ test('mock WhatsApp request creates a Linear card and a later refinement edits t
     assert.match(createdDescription, /### Andamento[\s\S]*Correção publicada/);
     assert.match(createdDescription, /### Possível relação[\s\S]*OBS-88/);
     assert.match(createdDescription, /### Contexto e decisões/);
-    assert.match(createdDescription, /### Tipo\nFuncionalidade/);
+    assert.doesNotMatch(createdDescription, /### Projeto|### Tipo/);
+    assert.match(createdDescription, /- 30\/11 09:00: Correção publicada\./, 'data do andamento em pt-BR, horário de São Paulo');
     assert.doesNotMatch(createdDescription, /### Critérios de aceite|### Dúvidas pendentes|Não identificado/);
     assert.ok(createdDescription.length > 150 && createdDescription.length < 3_000);
 

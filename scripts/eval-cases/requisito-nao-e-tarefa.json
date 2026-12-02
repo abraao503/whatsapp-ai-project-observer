@@ -1,0 +1,21 @@
+{
+  "name": "Requisito é comportamento, não tarefa",
+  "context": {
+    "conversation": { "provider": "evolution", "instance": "synthetic", "remoteJid": "synthetic-conversation-7", "summary": "", "decisions": [] },
+    "recentMessages": [],
+    "projects": [{
+      "id": 1,
+      "name": "CRM de atendimento",
+      "description": "CRM web para equipes atenderem clientes pelo WhatsApp, inclusive pelo celular.",
+      "technicalInstructions": "",
+      "demands": []
+    }],
+    "batchMessages": [
+      { "id": "7101", "sentAt": "2026-11-30T14:00:00.000Z", "sender": "Cliente", "fromMe": false, "kind": "text", "text": "Testei o atendimento do CRM pelo celular e assim não dá pra usar: a lista de conversas fica cortada na lateral e o botão de enviar some atrás do teclado quando vou digitar. Também não sei se dá pra mandar áudio pelo celular." }
+    ],
+    "videoFrames": []
+  },
+  "expected": [
+    { "evidenceMessageIds": ["7101"], "action": "new", "demandRelation": "new_independent", "requirementsMustNotMention": ["esclarecer", "confirmar", "informar", "verificar se"] }
+  ]
+}

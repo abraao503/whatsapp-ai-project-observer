@@ -75,9 +75,10 @@ O script chama a mesma função de interpretação do backend, pelo Codex CLI au
 ```sh
 npm run eval:luna
 npm run eval:luna -- --runs 3
+npm run eval:luna -- --case "remoção"
 ```
 
-Esse caminho consome o uso do Codex associado à conta autenticada. O modelo é passado explicitamente como `gpt-6-luna`; se o CLI não tiver acesso a ele, a execução falha e não há fallback. A saída mostra cada caso, decisão esperada e obtida, resultado e taxa de acerto agregada. `--runs` repete todos os casos, entre 1 e 20 vezes.
+Esse caminho consome o uso do Codex associado à conta autenticada. O modelo é passado explicitamente como `gpt-6-luna`; se o CLI não tiver acesso a ele, a execução falha e não há fallback. A saída mostra cada caso, decisão esperada e obtida, resultado e taxa de acerto agregada. `--runs` repete todos os casos, entre 1 e 20 vezes. `--case` roda só os casos cujo nome contém o texto informado.
 
 ## Banco PostgreSQL
 

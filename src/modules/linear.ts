@@ -192,20 +192,26 @@ function textSection(title: string, value: string): string {
   return text ? `### ${title}\n${text}` : '';
 }
 
-export function buildLinearDescription(demand: LinearDemand, project: LinearProject): string {
-  const typeLabels: Record<string, string> = {
-    feature: 'Funcionalidade',
-    bug: 'Bug',
-    improvement: 'Melhoria',
-    change: 'Alteração'
-  };
+const progressDateFormat = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: 'America/Sao_Paulo',
+  day: '2-digit',
+  month: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit'
+});
+
+function formatProgressDate(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : progressDateFormat.format(date).replace(',', '');
+}
+
+/** Project and type are not repeated here: the issue's Linear project and type label already show them. */
+export function buildLinearDescription(demand: LinearDemand): string {
   return [
-    `### Projeto\n${project.name}`,
-    `### Tipo\n${typeLabels[demand.demandType] ?? demand.demandType}`,
     textSection('Objetivo e escopo', demand.summary),
     listSection('Requisitos', demand.requirements),
     listSection('Dúvidas pendentes', demand.openQuestions),
-    listSection('Andamento', demand.progressNotes.slice(-3).map((note) => `${note.sentAt}: ${note.text}`)),
+    listSection('Andamento', demand.progressNotes.slice(-3).map((note) => `${formatProgressDate(note.sentAt)}: ${note.text}`)),
     listSection('Possível relação', demand.possibleRelations.map((relation) =>
       `${relation.identifier ? `${relation.identifier}: ` : ''}${relation.title} — ${relation.reason}`)),
     textSection('Contexto e decisões', demand.demandContext),
@@ -331,7 +337,7 @@ export async function createOrUpdateIssue(
   project: LinearProject
 ): Promise<LinearIssue> {
   if (!project.linearTeamId) throw new Error(`O projeto ${project.name} não tem Linear Team ID`);
-  const description = buildLinearDescription(demand, project);
+  const description = buildLinearDescription(demand);
   const labels = await ensureLabels(labelsFor(demand), project.linearTeamId);
   let issueId = demand.linearIssueId;
   if (!issueId) {
