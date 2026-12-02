@@ -387,7 +387,7 @@ export async function fetchLinearIssueStates(issueIds: string[]): Promise<Map<st
   const data = await graphql<{
     issues: { nodes: Array<{ id: string; state: { type: string } | null }> };
   }>(
-    `query ObserverIssueStates($ids: [String!]!) {
+    `query ObserverIssueStates($ids: [ID!]!) {
       issues(filter: { id: { in: $ids } }, first: 100) { nodes { id state { type } } }
     }`,
     { ids }
@@ -397,7 +397,7 @@ export async function fetchLinearIssueStates(issueIds: string[]): Promise<Map<st
 
 export async function createRelatedIssueRelation(issueId: string, relatedIssueId: string): Promise<string> {
   const existingIssues = await graphql<{ issues: { nodes: Array<{ id: string }> } }>(
-    `query ObserverRelationCandidates($ids: [String!]!) {
+    `query ObserverRelationCandidates($ids: [ID!]!) {
       issues(filter: { id: { in: $ids } }, first: 2) { nodes { id } }
     }`,
     { ids: [issueId, relatedIssueId] }

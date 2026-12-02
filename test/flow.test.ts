@@ -190,6 +190,8 @@ process.stdin.on('end', async () => {
         return new Response(JSON.stringify({ data: { issue: { labels: { nodes: issueLabels } } } }), { status: 200 });
       }
       if (query.includes('query ObserverIssueStates')) {
+        // Linear's IssueFilter.id.in expects [ID!]; [String!] is rejected by the real API.
+        assert.match(query, /\$ids: \[ID!\]!/);
         const ids = (body.variables as { ids: string[] }).ids;
         return new Response(JSON.stringify({ data: { issues: { nodes: ids.flatMap((id) => {
           const issue = linearIssues.get(id);
@@ -197,6 +199,8 @@ process.stdin.on('end', async () => {
         }) } } }), { status: 200 });
       }
       if (query.includes('query ObserverRelationCandidates')) {
+        // Linear's IssueFilter.id.in expects [ID!]; [String!] is rejected by the real API.
+        assert.match(query, /\$ids: \[ID!\]!/);
         const ids = (body.variables as { ids: string[] }).ids;
         return new Response(JSON.stringify({ data: { issues: { nodes: ids.filter((id) => linearIssues.has(id)).map((id) => ({ id })) } } }), { status: 200 });
       }

@@ -336,7 +336,7 @@ async function buildContext(batch: BatchRow, messages: StoredMessage[]): Promise
            )) AS is_current_conversation
          FROM demands d
          WHERE d.project_id = $1 AND d.status <> 'cancelled'
-           AND COALESCE(d.linear_state_type, '') NOT IN ('completed', 'canceled', 'deleted')
+           AND COALESCE(d.linear_state_type, '') NOT IN ('completed', 'canceled', 'duplicate', 'deleted')
        ), ranked AS (
          SELECT classified.*, ROW_NUMBER() OVER (
            PARTITION BY is_current_conversation ORDER BY updated_at DESC, id DESC
