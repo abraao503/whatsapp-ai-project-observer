@@ -12,6 +12,7 @@ interface ExpectedAction {
   contextMustNotMention?: string[];
   progressNoteMustContain?: string;
   requirementsMustNotMention?: string[];
+  requirementsToRemove?: string[];
 }
 
 interface EvalCase {
@@ -44,7 +45,8 @@ function summarizeActions(actions: Interpretation['actions']): string {
     const target = action.action === 'new' ? `nova/${action.demandRelation}`
       : action.action === 'update' ? `update #${action.demandId}` : `cancel #${action.demandId}`;
     const note = action.progressNote ? `; andamento: ${action.progressNote}` : '';
-    return `${target} [${action.evidenceMessageIds.join(',')}]${note}`;
+    const removed = action.requirementsToRemove.length ? `; remove ${action.requirementsToRemove.join(',')}` : '';
+    return `${target} [${action.evidenceMessageIds.join(',')}]${removed}${note}`;
   }).join(' | ');
 }
 
@@ -65,6 +67,9 @@ function evaluate(testCase: EvalCase, result: Interpretation): EvalResult {
         (expected.demandId !== undefined && action.demandId !== expected.demandId) ||
         (expected.contextMustNotMention ?? []).some((value) => action.demandContext.toLocaleLowerCase().includes(value.toLocaleLowerCase())) ||
         (expected.requirementsMustNotMention ?? []).some((value) => action.requirementsToAdd.join(' ').toLocaleLowerCase().includes(value.toLocaleLowerCase())) ||
+        (expected.requirementsToRemove !== undefined &&
+          JSON.stringify(action.requirementsToRemove.map((id) => id.trim().toUpperCase()).sort()) !==
+          JSON.stringify([...expected.requirementsToRemove].sort())) ||
         (expected.progressNoteMustContain !== undefined &&
           !action.progressNote.toLocaleLowerCase().includes(expected.progressNoteMustContain.toLocaleLowerCase()))) {
       passed = false;

@@ -67,7 +67,7 @@ process.stdin.on('end', async () => {
       projectId: project.id, projectRelevance: 'direct',
       title, summary, demandContext, type: 'feature',
       requirements: existing ? [] : requirements,
-      requirementsToAdd: existing ? requirements.filter((item) => !prior.requirements.includes(item)) : [],
+      requirementsToAdd: existing ? requirements.filter((item) => !prior.requirements.some((current) => current.text === item)) : [],
       requirementsToRemove: [],
       openQuestions: [], openQuestionsToAdd: [], openQuestionsToResolve: [], progressNote: '',
       ready: true, confidence: 0.96, decision: '', evidenceMessageIds: [message.id]
@@ -76,6 +76,18 @@ process.stdin.on('end', async () => {
     const progressNoteCase = messages.some((item) => item.text.includes('CASE_PROGRESS'));
     const forceClosedUpdate = messages.some((item) => item.text.includes('CASE_FORCE_CLOSED'));
     const duplicateTargetActions = messages.some((item) => item.text.includes('CASE_DUPLICATE_ACTION'));
+    const removeByIdCase = messages.some((item) => item.text.includes('CASE_REMOVE_BY_ID'));
+    const panelDemand = project.demands.find((item) => item.title === 'Painel de clientes por região');
+    const alertsDemand = project.demands.find((item) => item.title === 'Avisar sobre pedidos parados');
+    const removalUpdate = (demand, message, requirementsToRemove) => ({
+      action: 'update', demandId: demand.id, demandVersion: demand.version,
+      demandRelation: 'same_existing', relatedDemandId: null,
+      matchReason: 'O cliente retirou um requisito já registrado nesta mesma demanda.',
+      projectId: project.id, projectRelevance: 'direct', title: '', summary: '', demandContext: '', type: demand.type,
+      requirements: [], requirementsToAdd: [], requirementsToRemove,
+      openQuestions: [], openQuestionsToAdd: [], openQuestionsToResolve: [], progressNote: '',
+      ready: true, confidence: 0.96, decision: '', evidenceMessageIds: [message.id]
+    });
     // codexEnvironment() strips custom variables, so the closed-card target comes from a file in CODEX_HOME.
     const forcedClosed = forceClosedUpdate
       ? JSON.parse(fs.readFileSync(path.join(process.env.CODEX_HOME, 'closed-target.json'), 'utf8'))
@@ -83,7 +95,17 @@ process.stdin.on('end', async () => {
     const forcedClosedId = forcedClosed.id;
     const forcedClosedVersion = forcedClosed.version;
     const separateDemands = messages.some((item) => item.text.includes('CASE_DEMANDA_DUPLICADA'));
-    const result = forceClosedUpdate ? {
+    const result = removeByIdCase ? {
+      conversationSummary: 'O cliente retirou o filtro por data e citou um requisito inexistente no painel.',
+      actions: [
+        // Identifiers are matched without regard to case or surrounding spaces.
+        removalUpdate(filtersDemand, messages[0], [' r2 ']),
+        removalUpdate(panelDemand, messages[1], ['R7']),
+        // The alerts card has 1 requirement; adding 8 exceeds the limit by one.
+        { ...removalUpdate(alertsDemand, messages[2], []),
+          requirementsToAdd: Array.from({ length: 8 }, (_, index) => 'Alerta adicional ' + (index + 1)) }
+      ]
+    } : forceClosedUpdate ? {
       conversationSummary: 'Tentativa simulada de atualizar card concluído.',
       actions: [{
         action: 'update', demandId: forcedClosedId, demandVersion: forcedClosedVersion,
@@ -568,6 +590,60 @@ process.stdin.on('end', async () => {
       .body.variables as { input: { description: string } }).input.description;
     assert.match(progressDescription, /### Andamento[\s\S]*Correção publicada/);
 
+    const panelBeforeRemoval = await db.pool.query<{ id: number; version: number; requirements: string[] }>(
+      `SELECT id, version, requirements FROM demands WHERE project_id = $1 AND title = 'Painel de clientes por região'`,
+      [projectId]
+    );
+    const removalWebhook = await app.inject({
+      method: 'POST',
+      url: '/webhooks/evolution/test-webhook-token',
+      payload: {
+        event: 'messages.upsert',
+        instance: 'local-mock',
+        data: ['CASE_REMOVE_BY_ID: não precisa mais filtrar por data.', 'CASE_REMOVE_BY_ID: sobre o painel.', 'CASE_REMOVE_BY_ID: mais alertas.']
+          .map((text, index) => ({
+            key: { remoteJid: initialEvent.data.key.remoteJid, id: `mock-remove-by-id-${index}`, fromMe: false },
+            pushName: 'Contato simulado',
+            messageTimestamp: `2026-10-31T10:1${index}:30.000Z`,
+            message: { conversation: text }
+          }))
+      }
+    });
+    assert.equal(removalWebhook.statusCode, 202, removalWebhook.body);
+    const removalBatch = await waitFor(async () => {
+      const result = await db!.pool.query<{ status: string; last_error: string | null }>(
+        `SELECT b.status, b.last_error FROM batches b JOIN batch_messages bm ON bm.batch_id = b.id
+         JOIN messages m ON m.id = bm.message_id WHERE m.external_message_id = 'mock-remove-by-id-0'`
+      );
+      return result.rows[0];
+    }, (batch) => Boolean(batch && ['done', 'failed'].includes(batch.status)), 'lote com uma remoção válida e outra inválida');
+    assert.equal(removalBatch?.status, 'done', removalBatch?.last_error ?? undefined);
+    const afterRemoval = await waitFor(async () => (await db!.pool.query<{ requirements: string[]; linear_sync_status: string }>(
+      'SELECT requirements, linear_sync_status FROM demands WHERE id = $1', [firstDemand.id]
+    )), (result) => result.rows[0]?.requirements.length === 2 && result.rows[0]?.linear_sync_status === 'synced',
+    'remoção sincronizada no Linear');
+    assert.deepEqual(afterRemoval.rows[0]?.requirements, ['Exportar relatórios em Excel', 'Filtrar por funcionário'],
+      'R2 removido pelo identificador, sem depender do texto');
+    const panelAfterRemoval = await db.pool.query<{ version: number; requirements: string[] }>(
+      'SELECT version, requirements FROM demands WHERE id = $1', [panelBeforeRemoval.rows[0]!.id]
+    );
+    assert.equal(panelAfterRemoval.rows[0]?.version, panelBeforeRemoval.rows[0]?.version, 'a ação inválida não altera o card');
+    assert.deepEqual(panelAfterRemoval.rows[0]?.requirements, panelBeforeRemoval.rows[0]?.requirements);
+    const removalSkip = await db.pool.query<{ message: string }>(
+      `SELECT message FROM app_errors WHERE subsystem = 'interpretation' AND message LIKE '%R7%' AND created_at > now() - interval '2 minutes'`
+    );
+    assert.match(removalSkip.rows[0]?.message ?? '', /descartada: o requisito R7 não existe na demanda/);
+    const alertsAfter = await db.pool.query<{ requirements: string[] }>(
+      `SELECT requirements FROM demands WHERE project_id = $1 AND title = 'Avisar sobre pedidos parados'`, [projectId]
+    );
+    assert.equal(alertsAfter.rows[0]?.requirements.length, 8, 'o limite é respeitado sem derrubar o lote');
+    assert.ok(alertsAfter.rows[0]?.requirements.includes('Alerta adicional 7'));
+    const overflowNotice = await db.pool.query<{ message: string }>(
+      `SELECT message FROM app_errors WHERE subsystem = 'interpretation' AND message LIKE '%limite de 8 requisitos%'
+       AND created_at > now() - interval '2 minutes'`
+    );
+    assert.match(overflowNotice.rows[0]?.message ?? '', /aplicada parcialmente: .*não incluídos: Alerta adicional 8/);
+
     const relationWebhook = await app.inject({
       method: 'POST',
       url: '/webhooks/evolution/test-webhook-token',
@@ -612,6 +688,9 @@ process.stdin.on('end', async () => {
       'SELECT version, requirements FROM demands WHERE id = $1', [firstDemand.id]
     );
     const completedDemandVersion = completedDemandBeforeAttempt.rows[0]!.version;
+    const closedIssueUpdates = () => calls.filter((call) => call.service === 'linear' && call.operation === 'update' &&
+      (call.body.variables as { id?: string }).id === firstDemand.linear_issue_id).length;
+    const closedIssueUpdatesBefore = closedIssueUpdates();
     await writeFile(path.join(fixtureDirectory, 'closed-target.json'),
       JSON.stringify({ id: firstDemand.id, version: completedDemandVersion }));
     await db.pool.query(
@@ -651,8 +730,19 @@ process.stdin.on('end', async () => {
     );
     assert.equal(unchangedClosedDemand.rows[0]?.version, completedDemandVersion);
     assert.deepEqual(unchangedClosedDemand.rows[0]?.requirements, completedDemandBeforeAttempt.rows[0]?.requirements);
-    assert.equal(calls.filter((call) => call.service === 'linear' && call.operation === 'update').length, 2,
-      'a tentativa de atualizar o card concluído não chegou ao Linear');
+    assert.equal(closedIssueUpdates(), closedIssueUpdatesBefore, 'a tentativa de atualizar o card concluído não chegou ao Linear');
+    const reopened = await waitFor(async () => (await db!.pool.query<{
+      id: number; title: string; requirements: string[]; reason: string; linear_issue_id: string | null;
+    }>(
+      `SELECT d.id, d.title, d.requirements, dr.reason, d.linear_issue_id
+       FROM demand_relations dr JOIN demands d ON d.id = dr.demand_id
+       WHERE dr.related_demand_id = $1 AND dr.reason LIKE '%já estava encerrado%'`, [firstDemand.id]
+    )).rows[0], (row) => Boolean(row?.linear_issue_id), 'card novo relacionado ao card concluído');
+    assert.ok(reopened);
+    assert.notEqual(reopened.id, firstDemand.id);
+    assert.equal(reopened.title, 'Atualização indevida do card encerrado');
+    assert.deepEqual(reopened.requirements, ['Requisito que não pode ser aplicado']);
+    assert.match(reopened.reason, /OBS-42 já estava encerrado no Linear \(completed\)/);
 
     const duplicateActionWebhook = await app.inject({
       method: 'POST',
@@ -676,14 +766,15 @@ process.stdin.on('end', async () => {
          JOIN messages m ON m.id = bm.message_id WHERE m.external_message_id = 'mock-duplicate-action-0'`
       );
       return result.rows[0];
-    }, (batch) => Boolean(batch?.status === 'failed'), 'registro visível de ações duplicadas no lote');
-    assert.ok(duplicateBatch);
-    assert.match(duplicateBatch.last_error ?? '', /mais de uma ação para a demanda/);
-    const duplicateError = await db.pool.query<{ count: string }>(
-      `SELECT COUNT(*) AS count FROM app_errors WHERE subsystem = 'batch'
-       AND message LIKE '%mais de uma ação para a demanda%' AND created_at > now() - interval '2 minutes'`
-    );
-    assert.ok(Number(duplicateError.rows[0]?.count) > 0, 'o painel recebe o erro do lote sem descartar a segunda ação em silêncio');
+    }, (batch) => Boolean(batch && ['done', 'failed'].includes(batch.status)), 'duas ações para a mesma demanda no lote');
+    assert.equal(duplicateBatch?.status, 'done', duplicateBatch?.last_error ?? undefined);
+    const duplicateContext = JSON.parse((await readFile(inputLog, 'utf8')).trim().split('\n').at(-1)!) as {
+      context: { projects: Array<{ demands: Array<{ id: number }> }> };
+    };
+    const duplicateTargetId = duplicateContext.context.projects[0]!.demands[0]!.id;
+    const combined = await db.pool.query<{ requirements: string[] }>('SELECT requirements FROM demands WHERE id = $1', [duplicateTargetId]);
+    assert.ok(combined.rows[0]?.requirements.includes('Novo requisito de teste'), 'a primeira ação foi aplicada');
+    assert.ok(combined.rows[0]?.requirements.includes('Outro requisito de teste'), 'a segunda ação foi combinada, não descartada');
   } finally {
     worker?.stop();
     if (app) await app.close();

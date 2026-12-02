@@ -91,3 +91,15 @@ printf '%s\\n' 'model: gpt-6-luna'
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('interpreter instructions take the operator name from configuration', async () => {
+  const { interpreterInstructions } = await import('../src/modules/interpreter.js');
+  const named = interpreterInstructions('Maria Souza');
+  assert.match(named, /Maria Souza é o nome do Operador\. Nos cards e resumos, chame quem envia fromMe=true apenas de Operador/);
+  const unnamed = interpreterInstructions('');
+  assert.doesNotMatch(unnamed, /é o nome do Operador/);
+  assert.match(unnamed, /- Nos cards e resumos, chame quem envia fromMe=true apenas de Operador/);
+  for (const instructions of [named, unnamed]) {
+    assert.doesNotMatch(instructions, /\{\{|Abraão|Clara|ENCERRADO/);
+  }
+});

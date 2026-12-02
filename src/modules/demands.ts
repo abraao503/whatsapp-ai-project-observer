@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import { config } from '../config.js';
-import { inTransaction, pool } from '../db/index.js';
+import { inTransaction, pool, recordError } from '../db/index.js';
 import type { Interpretation, ObserverContext } from './interpreter.js';
 import { interpret } from './interpreter.js';
 import { transcribeAudio } from './transcription.js';
@@ -52,6 +52,32 @@ interface ExistingDemand {
   linearSyncStatus: string;
   linearSyncRevision: number;
   technicalAnalysis: string;
+  // Snapshot sent to the interpreter: version, R*/Q* identifiers and the lists they index.
+  contextVersion: number;
+  contextRequirements: string[];
+  contextOpenQuestions: string[];
+}
+
+/** An action that cannot be applied; it is skipped and recorded, and the rest of the batch continues. */
+class SkippedActionError extends Error {}
+
+const closedLinearStates = new Set(['completed', 'canceled', 'duplicate', 'deleted']);
+
+function itemIds(prefix: 'R' | 'Q', values: string[]): Array<{ id: string; text: string }> {
+  return values.map((text, index) => ({ id: `${prefix}${index + 1}`, text }));
+}
+
+function resolveItemIds(prefix: 'R' | 'Q', ids: string[], snapshot: string[], demandId: number): string[] {
+  const label = prefix === 'R' ? 'requisito' : 'dúvida';
+  return ids.map((rawId) => {
+    const id = rawId.trim().toUpperCase();
+    const match = new RegExp(`^${prefix}(\\d+)$`).exec(id);
+    const text = match ? snapshot[Number(match[1]) - 1] : undefined;
+    if (text === undefined) {
+      throw new SkippedActionError(`o ${label} ${rawId} não existe na demanda ${demandId}`);
+    }
+    return text;
+  });
 }
 
 interface ProjectRow {
@@ -404,7 +430,10 @@ async function buildContext(batch: BatchRow, messages: StoredMessage[]): Promise
       progressNotes: row.progress_notes ?? [],
       linearSyncStatus: row.linear_sync_status,
       linearSyncRevision: row.linear_sync_revision,
-      technicalAnalysis: row.technical_analysis
+      technicalAnalysis: row.technical_analysis,
+      contextVersion: row.version,
+      contextRequirements: [...row.requirements],
+      contextOpenQuestions: [...row.open_questions]
     }));
     demands.push(...projectDemands);
     aiProjects.push({
@@ -421,8 +450,8 @@ async function buildContext(batch: BatchRow, messages: StoredMessage[]): Promise
         status: demand.status,
         linearStateType: demand.linearStateType,
         origin: demand.origin,
-        requirements: demand.requirements,
-        openQuestions: demand.openQuestions,
+        requirements: itemIds('R', demand.requirements),
+        openQuestions: itemIds('Q', demand.openQuestions),
         linearIdentifier: demand.linearIssueIdentifier,
         createdAt: demand.createdAt,
         updatedAt: demand.updatedAt,
@@ -520,6 +549,10 @@ async function queueDemandMedia(client: PoolClient, demandId: number, messageIds
   );
 }
 
+/**
+ * Applies one interpreter action. Throws SkippedActionError when the action cannot be applied;
+ * returns warnings for parts that were applied only partially (for example, list limits).
+ */
 async function upsertDemand(
   client: PoolClient,
   projectId: number,
@@ -527,55 +560,56 @@ async function upsertDemand(
   evidenceIds: string[],
   demands: ExistingDemand[],
   originConversationId: number
-): Promise<void> {
+): Promise<string[]> {
   const title = action.title.trim().slice(0, 140);
   const summary = action.summary.trim().slice(0, 1_800);
   const requirements = cleanList(action.requirements, 8, 400);
   const openQuestions = cleanList(action.openQuestions, 4, 300);
   const demandContext = action.demandContext.trim().slice(0, 400);
-  if (action.confidence < 0.55) return;
+  const warnings: string[] = [];
+  if (action.confidence < 0.55) {
+    throw new SkippedActionError(`confiança ${action.confidence.toFixed(2)} abaixo do mínimo de 0,55`);
+  }
 
   let existing: ExistingDemand | undefined;
   if (action.demandId !== null) {
     existing = demands.find((demand) => demand.id === action.demandId && demand.projectId === projectId);
   }
   if (existing) {
-    if (action.demandVersion !== null && action.demandVersion !== existing.version) {
+    // Several actions in one batch may target the same card; all of them refer to the version sent in the context.
+    if (action.demandVersion !== null && action.demandVersion !== existing.contextVersion) {
       throw new Error(`A demanda ${existing.id} mudou durante a interpretação; o lote será reinterpretado`);
     }
     const nextTitle = title || existing.title;
     const nextSummary = summary || existing.summary;
-    if (nextTitle.length < 6 || nextSummary.length < 5) return;
+    if (nextTitle.length < 6 || nextSummary.length < 5) {
+      throw new SkippedActionError('título ou resumo curto demais');
+    }
     const nextType = action.type || existing.type;
-    const removals = cleanList(action.requirementsToRemove, 8, 400);
-    const nextRequirements = [...existing.requirements];
-    for (const removal of removals) {
-      const index = nextRequirements.findIndex((value) => value === removal);
-      if (index < 0) throw new Error(`O requisito a remover não existe na demanda ${existing.id}: ${removal}`);
-      nextRequirements.splice(index, 1);
-    }
+
+    const removedRequirements = resolveItemIds('R', action.requirementsToRemove, existing.contextRequirements, existing.id);
+    const resolvedQuestions = resolveItemIds('Q', action.openQuestionsToResolve, existing.contextOpenQuestions, existing.id);
+    const nextRequirements = existing.requirements.filter((value) => !removedRequirements.includes(value));
+    const overflowRequirements: string[] = [];
     for (const addition of cleanList(action.requirementsToAdd, 8, 400)) {
-      if (!nextRequirements.some((value) => value.toLocaleLowerCase() === addition.toLocaleLowerCase())) {
-        nextRequirements.push(addition);
-      }
+      if (nextRequirements.some((value) => value.toLocaleLowerCase() === addition.toLocaleLowerCase())) continue;
+      if (nextRequirements.length >= 8) overflowRequirements.push(addition);
+      else nextRequirements.push(addition);
     }
-    if (nextRequirements.length > 8) {
-      throw new Error(`A demanda ${existing.id} excederia o limite de 8 requisitos; nenhum requisito foi descartado`);
+    if (overflowRequirements.length) {
+      warnings.push(`a demanda ${existing.id} chegou ao limite de 8 requisitos; não incluídos: ${overflowRequirements.join(' | ')}`);
     }
-    const nextOpenQuestions = [...existing.openQuestions];
-    for (const resolved of cleanList(action.openQuestionsToResolve, 4, 300)) {
-      const index = nextOpenQuestions.findIndex((value) => value === resolved);
-      if (index < 0) throw new Error(`A dúvida a resolver não existe na demanda ${existing.id}: ${resolved}`);
-      nextOpenQuestions.splice(index, 1);
-    }
+    const nextOpenQuestions = existing.openQuestions.filter((value) => !resolvedQuestions.includes(value));
+    const overflowQuestions: string[] = [];
     for (const addition of cleanList(action.openQuestionsToAdd, 4, 300)) {
-      if (!nextOpenQuestions.some((value) => value.toLocaleLowerCase() === addition.toLocaleLowerCase())) {
-        nextOpenQuestions.push(addition);
-      }
+      if (nextOpenQuestions.some((value) => value.toLocaleLowerCase() === addition.toLocaleLowerCase())) continue;
+      if (nextOpenQuestions.length >= 4) overflowQuestions.push(addition);
+      else nextOpenQuestions.push(addition);
     }
-    if (nextOpenQuestions.length > 4) {
-      throw new Error(`A demanda ${existing.id} excederia o limite de 4 dúvidas pendentes`);
+    if (overflowQuestions.length) {
+      warnings.push(`a demanda ${existing.id} chegou ao limite de 4 dúvidas; não incluídas: ${overflowQuestions.join(' | ')}`);
     }
+
     const nextDemandContext = demandContext || existing.demandContext;
     const progressNote = action.progressNote.trim().slice(0, 300);
     const repeatedProgressNote = existing.progressNotes.at(-1)?.text === progressNote;
@@ -625,12 +659,21 @@ async function upsertDemand(
       );
     }
     await queueDemandMedia(client, existing.id, messageIds);
-    return;
+    return warnings;
   }
 
-  if (action.action !== 'new' || action.demandId !== null || title.length < 6 || summary.length < 5) return;
-  if (!requirements.length && action.ready) return;
-  if (!requirements.length && summary.length < 30) return;
+  if (action.action !== 'new' || action.demandId !== null) {
+    throw new SkippedActionError(`a demanda ${action.demandId} não está entre os candidatos`);
+  }
+  if (title.length < 6 || summary.length < 5) throw new SkippedActionError('título ou resumo curto demais');
+  if (!requirements.length && action.ready) throw new SkippedActionError('demanda marcada como pronta sem requisitos');
+  if (!requirements.length && summary.length < 30) throw new SkippedActionError('demanda sem requisitos e com resumo curto demais');
+  const related = action.relatedDemandId === null
+    ? undefined
+    : demands.find((demand) => demand.id === action.relatedDemandId && demand.projectId === projectId);
+  if (action.relatedDemandId !== null && !related) {
+    throw new SkippedActionError(`a relação aponta para a demanda ${action.relatedDemandId}, que não está entre os candidatos`);
+  }
 
   const messageIds = evidenceIds.map((value) => BigInt(value));
   const nextStatus = action.ready ? 'ready' : 'pending_context';
@@ -646,9 +689,7 @@ async function upsertDemand(
     ]
   );
   const demandId = created.rows[0]!.id;
-  if (action.relatedDemandId !== null) {
-    const related = demands.find((demand) => demand.id === action.relatedDemandId && demand.projectId === projectId);
-    if (!related || related.id === demandId) throw new Error(`A relação da nova demanda aponta para um candidato inválido`);
+  if (related) {
     await client.query(
       `INSERT INTO demand_relations(demand_id, related_demand_id, reason)
        VALUES ($1, $2, $3) ON CONFLICT (demand_id, related_demand_id) DO UPDATE SET reason = EXCLUDED.reason`,
@@ -684,8 +725,73 @@ async function upsertDemand(
     progressNotes: [],
     linearSyncStatus: 'pending',
     linearSyncRevision: 1,
-    technicalAnalysis: ''
+    technicalAnalysis: '',
+    contextVersion: 1,
+    contextRequirements: requirements,
+    contextOpenQuestions: openQuestions
   });
+  return warnings;
+}
+
+interface ClosedDemand {
+  id: number;
+  title: string;
+  summary: string;
+  stateType: string;
+  identifier: string | null;
+}
+
+/** A demand of the project that is closed in Linear (or cancelled here), so it is never offered as a candidate. */
+async function findClosedDemand(client: PoolClient, demandId: number, projectId: number): Promise<ClosedDemand | null> {
+  const result = await client.query<{
+    id: number; title: string; summary: string; status: string;
+    linear_state_type: string | null; linear_issue_identifier: string | null;
+  }>(
+    `SELECT id, title, summary, status, linear_state_type, linear_issue_identifier
+     FROM demands WHERE id = $1 AND project_id = $2`,
+    [demandId, projectId]
+  );
+  const row = result.rows[0];
+  if (!row) return null;
+  const stateType = row.status === 'cancelled' ? 'canceled' : row.linear_state_type ?? '';
+  if (!closedLinearStates.has(stateType)) return null;
+  return { id: row.id, title: row.title, summary: row.summary, stateType, identifier: row.linear_issue_identifier };
+}
+
+/**
+ * An update aimed at a closed card becomes a new card related to it, as long as it brings a new
+ * request (requirements or questions). Progress notes alone about a closed card are not a new demand.
+ */
+function relatedActionForClosedDemand(
+  action: Interpretation['actions'][number],
+  closed: ClosedDemand
+): Interpretation['actions'][number] | null {
+  if (action.action !== 'update' || (!action.requirementsToAdd.length && !action.openQuestionsToAdd.length)) return null;
+  const cardName = closed.identifier ?? `#${closed.id}`;
+  return {
+    ...action,
+    action: 'new',
+    demandId: null,
+    demandVersion: null,
+    demandRelation: 'related_uncertain',
+    relatedDemandId: closed.id,
+    matchReason: `O card ${cardName} já estava encerrado no Linear (${closed.stateType}). ${action.matchReason}`.slice(0, 500),
+    title: action.title || closed.title,
+    summary: action.summary || closed.summary,
+    requirements: action.requirementsToAdd,
+    openQuestions: action.openQuestionsToAdd,
+    requirementsToAdd: [],
+    requirementsToRemove: [],
+    openQuestionsToAdd: [],
+    openQuestionsToResolve: [],
+    progressNote: ''
+  };
+}
+
+function describeAction(action: Interpretation['actions'][number]): string {
+  const target = action.demandId === null ? '' : ` na demanda ${action.demandId}`;
+  const label = (action.title || action.decision || action.matchReason).trim().slice(0, 80);
+  return `ação ${action.action}${target}${label ? ` ("${label}")` : ''}`;
 }
 
 async function applyInterpretation(
@@ -697,18 +803,31 @@ async function applyInterpretation(
 ): Promise<void> {
   const allowedProjectIds = new Set(projects.map((project) => project.id));
   const messageIds = new Set(messages.map((message) => message.id));
-  const seenDemandIds = new Set<number>();
   const decisions = Array.isArray(batch.decisions) ? batch.decisions.slice(-40) : [];
+  const notices: Array<{ message: string; demandId: number | null }> = [];
+  const skip = (action: Interpretation['actions'][number], reason: string) => {
+    notices.push({ message: `Lote ${batch.id}: ${describeAction(action)} descartada: ${reason}`, demandId: action.demandId });
+  };
 
   await inTransaction(async (client) => {
-    for (const action of interpretation.actions) {
+    for (const [index, original] of interpretation.actions.entries()) {
+      let action = original;
       if (action.action === 'ignore') continue;
-      if (action.projectRelevance !== 'direct') continue;
+      if (action.projectRelevance !== 'direct') {
+        skip(action, `relevância ${action.projectRelevance} para o projeto`);
+        continue;
+      }
       const evidence = action.evidenceMessageIds
         .filter((id) => Number.isSafeInteger(Number(id)) && messageIds.has(Number(id)));
-      if (!evidence.length) continue;
+      if (!evidence.length) {
+        skip(action, 'nenhuma evidência pertence ao lote atual');
+        continue;
+      }
       const projectId = action.projectId;
-      if (projectId === null || !allowedProjectIds.has(projectId)) continue;
+      if (projectId === null || !allowedProjectIds.has(projectId)) {
+        skip(action, `o projeto ${projectId} não está vinculado à conversa`);
+        continue;
+      }
 
       if (action.action === 'decision') {
         const decision = action.decision.trim().slice(0, 1_000);
@@ -716,19 +835,40 @@ async function applyInterpretation(
         continue;
       }
 
+      let candidates = demands;
       const target = action.demandId === null
         ? undefined
         : demands.find((demand) => demand.id === action.demandId && demand.projectId === projectId);
-      if (action.demandId !== null && !target) continue;
-      const relatedTarget = action.relatedDemandId === null
-        ? undefined
-        : demands.find((demand) => demand.id === action.relatedDemandId && demand.projectId === projectId);
-      if (action.relatedDemandId !== null && !relatedTarget) continue;
-      if (target && seenDemandIds.has(target.id)) {
-        throw new Error(`O lote contém mais de uma ação para a demanda ${target.id}; nenhuma foi descartada`);
+      if (action.demandId !== null && !target) {
+        const closed = await findClosedDemand(client, action.demandId, projectId);
+        const converted = closed ? relatedActionForClosedDemand(action, closed) : null;
+        if (!closed || !converted) {
+          skip(action, closed
+            ? `o card ${closed.identifier ?? `#${closed.id}`} está encerrado no Linear (${closed.stateType}) e a ação não traz pedido novo`
+            : `a demanda ${action.demandId} não está entre os candidatos`);
+          continue;
+        }
+        action = converted;
+        // The closed card is not a candidate; it is only the target of the "related" link.
+        candidates = [...demands, { id: closed.id, projectId } as ExistingDemand];
       }
-      if (target) seenDemandIds.add(target.id);
-      await upsertDemand(client, projectId, action, evidence, demands, batch.conversation_id);
+
+      await client.query(`SAVEPOINT observer_action_${index}`);
+      try {
+        const warnings = await upsertDemand(client, projectId, action, evidence, candidates, batch.conversation_id);
+        if (candidates !== demands) {
+          const created = candidates.at(-1);
+          if (created && created.id !== action.relatedDemandId) demands.push(created);
+        }
+        await client.query(`RELEASE SAVEPOINT observer_action_${index}`);
+        for (const warning of warnings) {
+          notices.push({ message: `Lote ${batch.id}: ${describeAction(action)} aplicada parcialmente: ${warning}`, demandId: action.demandId });
+        }
+      } catch (error) {
+        if (!(error instanceof SkippedActionError)) throw error;
+        await client.query(`ROLLBACK TO SAVEPOINT observer_action_${index}`);
+        skip(action, error.message);
+      }
     }
 
     await client.query(
@@ -737,6 +877,10 @@ async function applyInterpretation(
       [batch.conversation_id, interpretation.conversationSummary.trim().slice(0, conversationSummaryLimit), JSON.stringify(decisions.slice(-40))]
     );
   });
+
+  for (const notice of notices) {
+    await recordError('interpretation', new Error(notice.message), { batchId: batch.id, demandId: notice.demandId });
+  }
 }
 
 export async function processBatchInterpretation(batchId: number): Promise<void> {

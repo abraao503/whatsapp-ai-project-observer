@@ -209,12 +209,3 @@ export function parseWebhook(provider: Provider, body: unknown): ParseResult {
 function isPresent<T>(value: T | null): value is T {
   return value !== null;
 }
-
-export function normalizeDemandTitle(title: string): string {
-  return title
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-}

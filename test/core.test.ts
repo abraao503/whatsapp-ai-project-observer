@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import test from 'node:test';
 import { nextProcessAfter, retryDelayMs, shouldStartNewBatch } from '../src/batching.js';
-import { parseWebhook, normalizeDemandTitle } from '../src/modules/whatsapp.js';
+import { parseWebhook } from '../src/modules/whatsapp.js';
 import { verifyWahaHmac } from '../src/modules/webhook-security.js';
 
 const baseTime = new Date('2026-01-01T10:00:00.000Z');
@@ -209,10 +209,6 @@ test('WAHA HMAC authenticates exact webhook body and rejects altered signatures'
   assert.equal(verifyWahaHmac(body, signature, 'sha512', secret), true);
   assert.equal(verifyWahaHmac(body, signature, 'sha256', secret), false);
   assert.equal(verifyWahaHmac(body, signature, 'sha512', 'wrong-secret'), false);
-});
-
-test('demand title normalization is accent and punctuation insensitive', () => {
-  assert.equal(normalizeDemandTitle('Exportação de Relatórios!'), 'exportacao de relatorios');
 });
 
 test('mock WhatsApp request creates a Linear card and a later refinement edits the same card', async () => {

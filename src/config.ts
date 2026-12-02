@@ -40,6 +40,7 @@ export const config = {
   wahaApiKey: process.env.WAHA_API_KEY ?? '',
   wahaSession: process.env.WAHA_SESSION ?? 'observer',
   codexModel: process.env.CODEX_MODEL ?? 'gpt-6-luna',
+  operatorName: process.env.OPERATOR_NAME?.trim() ?? '',
   codexInterpretationTimeoutMs: numberFromEnv('CODEX_INTERPRETATION_TIMEOUT_MS', 240_000),
   linearApiKey: process.env.LINEAR_API_KEY ?? '',
   openaiApiKey: process.env.OPENAI_API_KEY ?? '',
