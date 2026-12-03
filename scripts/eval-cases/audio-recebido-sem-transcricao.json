@@ -1,0 +1,70 @@
+{
+  "name": "Áudio recebido não é o mesmo bug do áudio enviado",
+  "context": {
+    "conversation": {
+      "provider": "evolution",
+      "instance": "synthetic",
+      "remoteJid": "synthetic-conversation-11",
+      "summary": "",
+      "decisions": []
+    },
+    "recentMessages": [],
+    "projects": [
+      {
+        "id": 1,
+        "name": "CRM de atendimento",
+        "description": "CRM com envio e recebimento de áudios, transcrição e painel de atendimento.",
+        "technicalInstructions": "",
+        "demands": [
+          {
+            "id": 7400,
+            "version": 2,
+            "title": "Envio de áudio gravado pelo painel falha",
+            "summary": "O operador grava um áudio no painel e o envio falha com erro.",
+            "type": "bug",
+            "status": "ready",
+            "linearStateType": "started",
+            "origin": "this_conversation",
+            "requirements": [
+              {
+                "id": "R1",
+                "text": "Enviar ao cliente os áudios gravados pelo painel"
+              }
+            ],
+            "openQuestions": [],
+            "linearIdentifier": "ABR-7400",
+            "createdAt": "2026-09-10T10:00:00.000Z",
+            "updatedAt": "2026-11-10T12:00:00.000Z",
+            "evidenceExcerpts": [
+              {
+                "sentAt": "2026-11-10T12:00:00.000Z",
+                "sender": "Cliente",
+                "text": "Quando gravo áudio pelo painel e clico em enviar dá erro."
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "batchMessages": [
+      {
+        "id": "7401",
+        "sentAt": "2026-12-01T14:00:00.000Z",
+        "sender": "Cliente",
+        "fromMe": false,
+        "kind": "text",
+        "text": "Quando o cliente manda um áudio, ele aparece no painel sem a opção de transcrever, só dá pra ouvir."
+      }
+    ],
+    "videoFrames": []
+  },
+  "expected": [
+    {
+      "evidenceMessageIds": [
+        "7401"
+      ],
+      "action": "new",
+      "demandRelation": "new_independent"
+    }
+  ]
+}

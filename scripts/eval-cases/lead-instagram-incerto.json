@@ -1,0 +1,70 @@
+{
+  "name": "Canal não confirmado é relação incerta",
+  "context": {
+    "conversation": {
+      "provider": "evolution",
+      "instance": "synthetic",
+      "remoteJid": "synthetic-conversation-9",
+      "summary": "",
+      "decisions": []
+    },
+    "recentMessages": [],
+    "projects": [
+      {
+        "id": 1,
+        "name": "CRM de atendimento",
+        "description": "CRM com distribuição de leads, notificações e integrações com WhatsApp e Instagram.",
+        "technicalInstructions": "",
+        "demands": [
+          {
+            "id": 7200,
+            "version": 2,
+            "title": "Push de lead atribuído não chega ao vendedor",
+            "summary": "Vendedores não recebem a notificação push no celular quando um lead é atribuído a eles.",
+            "type": "bug",
+            "status": "ready",
+            "linearStateType": "started",
+            "origin": "this_conversation",
+            "requirements": [
+              {
+                "id": "R1",
+                "text": "Enviar push ao vendedor quando um lead for atribuído a ele"
+              }
+            ],
+            "openQuestions": [],
+            "linearIdentifier": "ABR-7200",
+            "createdAt": "2026-09-10T10:00:00.000Z",
+            "updatedAt": "2026-11-10T12:00:00.000Z",
+            "evidenceExcerpts": [
+              {
+                "sentAt": "2026-11-10T12:00:00.000Z",
+                "sender": "Cliente",
+                "text": "Quando atribuo um lead, o vendedor não recebe a notificação no celular."
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "batchMessages": [
+      {
+        "id": "7201",
+        "sentAt": "2026-12-01T14:00:00.000Z",
+        "sender": "Cliente",
+        "fromMe": false,
+        "kind": "text",
+        "text": "Os vendedores disseram que não estão ficando sabendo quando chega lead novo pelo Instagram."
+      }
+    ],
+    "videoFrames": []
+  },
+  "expected": [
+    {
+      "evidenceMessageIds": [
+        "7201"
+      ],
+      "action": "new",
+      "demandRelation": "related_uncertain"
+    }
+  ]
+}

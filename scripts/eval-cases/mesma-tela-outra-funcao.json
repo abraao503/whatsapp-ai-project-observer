@@ -1,0 +1,74 @@
+{
+  "name": "Mesma tela com outra função é independente",
+  "context": {
+    "conversation": {
+      "provider": "evolution",
+      "instance": "synthetic",
+      "remoteJid": "synthetic-conversation-10",
+      "summary": "",
+      "decisions": []
+    },
+    "recentMessages": [],
+    "projects": [
+      {
+        "id": 1,
+        "name": "CRM de atendimento",
+        "description": "CRM com tela de conversas, busca, etiquetas e filas.",
+        "technicalInstructions": "",
+        "demands": [
+          {
+            "id": 7300,
+            "version": 2,
+            "title": "Buscar conversas pelo nome do contato",
+            "summary": "Permitir buscar conversas na tela de conversas digitando o nome do contato.",
+            "type": "feature",
+            "status": "ready",
+            "linearStateType": "started",
+            "origin": "this_conversation",
+            "requirements": [
+              {
+                "id": "R1",
+                "text": "Buscar conversas pelo nome do contato"
+              },
+              {
+                "id": "R2",
+                "text": "Mostrar resultados enquanto digita"
+              }
+            ],
+            "openQuestions": [],
+            "linearIdentifier": "ABR-7300",
+            "createdAt": "2026-09-10T10:00:00.000Z",
+            "updatedAt": "2026-11-10T12:00:00.000Z",
+            "evidenceExcerpts": [
+              {
+                "sentAt": "2026-11-10T12:00:00.000Z",
+                "sender": "Cliente",
+                "text": "Preciso achar a conversa digitando o nome da pessoa."
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "batchMessages": [
+      {
+        "id": "7301",
+        "sentAt": "2026-12-01T14:00:00.000Z",
+        "sender": "Cliente",
+        "fromMe": false,
+        "kind": "text",
+        "text": "Na tela de conversas queria poder fixar as conversas importantes no topo da lista."
+      }
+    ],
+    "videoFrames": []
+  },
+  "expected": [
+    {
+      "evidenceMessageIds": [
+        "7301"
+      ],
+      "action": "new",
+      "demandRelation": "new_independent"
+    }
+  ]
+}

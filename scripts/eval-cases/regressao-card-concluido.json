@@ -1,0 +1,70 @@
+{
+  "name": "Sintoma de card concluído que voltou é relação incerta",
+  "context": {
+    "conversation": {
+      "provider": "evolution",
+      "instance": "synthetic",
+      "remoteJid": "synthetic-conversation-8",
+      "summary": "",
+      "decisions": []
+    },
+    "recentMessages": [],
+    "projects": [
+      {
+        "id": 1,
+        "name": "CRM de atendimento",
+        "description": "CRM com respostas automáticas, filas e envio de mensagens.",
+        "technicalInstructions": "",
+        "demands": [
+          {
+            "id": 7100,
+            "version": 2,
+            "title": "Mensagens automáticas enviadas em duplicidade",
+            "summary": "Corrigir o envio repetido da mesma mensagem automática ao cliente.",
+            "type": "bug",
+            "status": "ready",
+            "linearStateType": "completed",
+            "origin": "this_conversation",
+            "requirements": [
+              {
+                "id": "R1",
+                "text": "Enviar cada mensagem automática uma única vez por gatilho"
+              }
+            ],
+            "openQuestions": [],
+            "linearIdentifier": "ABR-7100",
+            "createdAt": "2026-09-10T10:00:00.000Z",
+            "updatedAt": "2026-11-10T12:00:00.000Z",
+            "evidenceExcerpts": [
+              {
+                "sentAt": "2026-11-10T12:00:00.000Z",
+                "sender": "Cliente",
+                "text": "O cliente está recebendo a mesma mensagem automática duas ou três vezes."
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "batchMessages": [
+      {
+        "id": "7101",
+        "sentAt": "2026-12-01T14:00:00.000Z",
+        "sender": "Cliente",
+        "fromMe": false,
+        "kind": "text",
+        "text": "Voltou a acontecer de mandar mensagem repetida pro cliente, hoje de manhã um cliente recebeu a mesma umas três vezes."
+      }
+    ],
+    "videoFrames": []
+  },
+  "expected": [
+    {
+      "evidenceMessageIds": [
+        "7101"
+      ],
+      "action": "new",
+      "demandRelation": "related_uncertain"
+    }
+  ]
+}
