@@ -1,3 +1,4 @@
+process.env.AI_PROVIDER = 'codex';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 

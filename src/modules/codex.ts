@@ -4,6 +4,10 @@ import { lstat, mkdir, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/prom
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { config } from '../config.js';
+import { runCaptured } from './process.js';
+import { commandCodeEnvironment, runCommandCode } from './commandcode-runtime.js';
+import { commandCodeAnalysisText } from './commandcode.js';
+export { runCaptured } from './process.js';
 
 export interface CodexTask {
   demandId: number;
@@ -44,7 +48,7 @@ export function codexCliStatus(): { installed: boolean; detail: string } {
   if (cachedCliStatus && Date.now() - cachedCliStatus.checkedAt < 60_000) {
     return { installed: cachedCliStatus.installed, detail: cachedCliStatus.detail };
   }
-  const result = spawnSync(config.codexCli, ['--version'], {
+  const result = spawnSync(config.aiProvider === 'codex' ? config.codexCli : config.commandCodeCli, ['--version'], {
     encoding: 'utf8',
     timeout: 4_000,
     shell: false,
@@ -52,8 +56,8 @@ export function codexCliStatus(): { installed: boolean; detail: string } {
   });
   const installed = result.status === 0;
   const detail = installed
-    ? (result.stdout.trim().slice(0, 120) || 'Codex CLI disponível')
-    : (result.error?.message || 'Codex CLI não encontrado ou indisponível').slice(0, 200);
+    ? (result.stdout.trim().slice(0, 120) || 'CLI de IA disponível')
+    : (result.error?.message || 'CLI de IA não encontrado ou indisponível').slice(0, 200);
   cachedCliStatus = { checkedAt: Date.now(), installed, detail };
   return { installed, detail };
 }
@@ -74,74 +78,6 @@ export async function validateRepositoryPath(repositoryPath: string): Promise<st
     throw new Error('O repositório está fora de REPOSITORY_ROOTS');
   }
   return resolved;
-}
-
-export function runCaptured(
-  executable: string,
-  args: string[],
-  options: { cwd?: string; timeoutMs: number; input?: string; outputLimit?: number; env?: NodeJS.ProcessEnv }
-): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, {
-      cwd: options.cwd,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      shell: false,
-      env: options.env ?? process.env,
-      detached: process.platform !== 'win32'
-    });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    let collected = 0;
-    let stderrBytes = 0;
-    let finished = false;
-    const killProcessGroup = () => {
-      if (process.platform !== 'win32' && child.pid) {
-        try {
-          process.kill(-child.pid, 'SIGKILL');
-          return;
-        } catch {
-          // O processo pode já ter encerrado ou ter perdido o grupo.
-        }
-      }
-      child.kill('SIGKILL');
-    };
-    const fail = (error: Error) => {
-      if (finished) return;
-      finished = true;
-      killProcessGroup();
-      reject(error);
-    };
-    const timer = setTimeout(() => fail(new Error(`Processo ${path.basename(executable)} excedeu o timeout`)), options.timeoutMs);
-    child.stdout.on('data', (chunk: Buffer) => {
-      collected += chunk.length;
-      if (collected > (options.outputLimit ?? 1_000_000)) {
-        fail(new Error(`Processo ${path.basename(executable)} excedeu o limite de saída`));
-        return;
-      }
-      stdout.push(chunk);
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      const remaining = 100_000 - stderrBytes;
-      if (remaining <= 0) return;
-      const limited = chunk.subarray(0, remaining);
-      stderr.push(limited);
-      stderrBytes += limited.length;
-    });
-    child.stdin.on('error', (error: NodeJS.ErrnoException) => {
-      if (error.code !== 'EPIPE') fail(error);
-    });
-    child.on('error', (error) => fail(new Error(`Não foi possível executar ${path.basename(executable)}: ${error.message}`)));
-    child.on('close', (code) => {
-      if (finished) return;
-      clearTimeout(timer);
-      finished = true;
-      const out = Buffer.concat(stdout).toString('utf8');
-      const err = Buffer.concat(stderr).toString('utf8');
-      if (code !== 0) reject(new Error(`${path.basename(executable)} saiu com código ${code}: ${err.slice(0, 500)}`));
-      else resolve({ stdout: out, stderr: err });
-    });
-    child.stdin.end(options.input ?? '');
-  });
 }
 
 async function archiveCommit(repositoryPath: string, commit: string, destination: string): Promise<void> {
@@ -422,6 +358,13 @@ Estruture a resposta com os títulos: Estado atual, Arquivos e módulos envolvid
       await archiveCommit(repository.path, repository.commit, destination);
     }
     await validateSnapshotSymlinks(repositorySnapshot);
+    if (config.aiProvider === 'commandcode') {
+      const output = await runCommandCode(`${analysisPrompt}\n\nUse somente observer_list_files, observer_read_file e observer_search para consultar o snapshot. Não há shell nem ferramentas de escrita.`, {
+        command: config.commandCodeCli, env: commandCodeEnvironment(), effort: config.commandCodeEffort,
+        timeoutMs: config.codexTimeoutMs, repositoryPath: repositorySnapshot
+      });
+      return { commit, text: commandCodeAnalysisText(output) };
+    }
     const { stdout } = await runCaptured(
       config.codexCli,
       [
@@ -430,6 +373,7 @@ Estruture a resposta com os títulos: Estado atual, Arquivos e módulos envolvid
         '--ephemeral',
         '--ignore-user-config',
         '--skip-git-repo-check',
+        '--model', config.codexModel,
         '-C', repositorySnapshot,
         '-'
       ],

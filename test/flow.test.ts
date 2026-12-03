@@ -1,8 +1,10 @@
+process.env.AI_PROVIDER = process.env.OBSERVER_FLOW_PROVIDER ?? 'commandcode';
 import assert from 'node:assert/strict';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fakeSandbox } from './helpers/fake-sandbox.js';
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 
@@ -37,8 +39,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('codex test-fixture'); process.exit(0); }
+if (args[0] === 'status') { console.log('Authenticated'); process.exit(0); }
+const commandMode = args[0] === '-p';
+if (commandMode) args.push('--output-schema','fixture','--output-last-message',path.join(process.env.TMPDIR,'result.json'));
 if (args[0] === 'login' && args[1] === 'status') { console.log('Logged in using ChatGPT'); process.exit(0); }
-if (args[0] !== 'exec' || !args.includes('--output-schema')) {
+if ((!commandMode && args[0] !== 'exec') || !args.includes('--output-schema')) {
   console.error('synthetic repository analysis failure'); process.exit(1);
 }
 if (process.env.OPENAI_API_KEY) { console.error('OPENAI_API_KEY must not reach Codex'); process.exit(2); }
@@ -90,7 +95,7 @@ process.stdin.on('end', async () => {
     });
     // codexEnvironment() strips custom variables, so the closed-card target comes from a file in CODEX_HOME.
     const forcedClosed = forceClosedUpdate
-      ? JSON.parse(fs.readFileSync(path.join(process.env.CODEX_HOME, 'closed-target.json'), 'utf8'))
+      ? JSON.parse(fs.readFileSync(path.join(${JSON.stringify(fixtureDirectory)}, 'closed-target.json'), 'utf8'))
       : { id: 0, version: 1 };
     const forcedClosedId = forcedClosed.id;
     const forcedClosedVersion = forcedClosed.version;
@@ -168,7 +173,11 @@ process.stdin.on('end', async () => {
     fs.appendFileSync(${JSON.stringify(inputLog)}, JSON.stringify({ model: args[args.indexOf('--model') + 1], context }) + '\\n');
     const output = args[args.indexOf('--output-last-message') + 1];
     fs.writeFileSync(output, JSON.stringify(result));
-    console.log('model: ' + args[args.indexOf('--model') + 1]);
+    if (commandMode) {
+      console.log(JSON.stringify({type:'event',event:{type:'notice',level:'info',message:'observer:ready:interpretation:0'}}));
+      console.log(JSON.stringify({type:'event',event:{type:'model_request_start',model:args[args.indexOf('--model')+1]}}));
+      console.log(JSON.stringify({type:'result',subtype:'success',finalText:JSON.stringify(result)}));
+    } else console.log('model: ' + args[args.indexOf('--model') + 1]);
     if (fs.readFileSync(${JSON.stringify(inputLog)}, 'utf8').trim().split('\\n').length === 1) {
       const deadline = Date.now() + 10000;
       while (!fs.existsSync(${JSON.stringify(releaseFirst)}) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
@@ -177,6 +186,8 @@ process.stdin.on('end', async () => {
 });
 `, { mode: 0o700 });
   await chmod(fakeCodex, 0o700);
+  process.env.COMMAND_CODE_CLI = fakeCodex;
+  process.env.AI_SANDBOX_CLI = await fakeSandbox(fixtureDirectory);
   process.env.CODEX_CLI = fakeCodex;
   process.env.CODEX_HOME = fixtureDirectory;
 
@@ -376,8 +387,8 @@ process.stdin.on('end', async () => {
       title: 'Demanda de outra conversa', state: { type: 'started' }
     });
 
-    const { validateCodexAccess } = await import('../src/modules/interpreter.js');
-    const model = await validateCodexAccess();
+    const { validateInterpreterAccess } = await import('../src/modules/interpreter.js');
+    const model = await validateInterpreterAccess();
     assert.equal(model.state, 'available');
     const { createApp } = await import('../src/server.js');
     app = createApp();
@@ -486,7 +497,7 @@ process.stdin.on('end', async () => {
         };
       });
     assert.equal(interpretationContexts.length, 2, 'o webhook duplicado não gerou outra interpretação');
-    assert.ok(interpretationContexts.every((item) => item.model === 'gpt-6-luna'));
+    assert.ok(interpretationContexts.every((item) => item.model === (process.env.AI_PROVIDER === 'codex' ? 'gpt-6-luna' : 'z-ai/glm-5.3-flash')));
     assert.equal(interpretationContexts[0]?.context.batchMessages.length, 1, 'o primeiro lote é uma visão fixa');
     assert.equal(interpretationContexts[0]?.context.batchMessages[0]?.fromMe, false);
     assert.equal(interpretationContexts[1]?.context.batchMessages.length, 1, 'a mensagem durante a análise ficou no lote seguinte');

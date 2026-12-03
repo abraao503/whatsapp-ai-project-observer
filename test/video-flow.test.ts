@@ -1,8 +1,10 @@
+process.env.AI_PROVIDER = 'commandcode';
 import assert from 'node:assert/strict';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fakeSandbox } from './helpers/fake-sandbox.js';
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 
@@ -50,28 +52,37 @@ fs.writeFileSync(args.at(-1), args.at(-1).endsWith('.jpg') ? 'fixture frame' : '
   await writeFile(codex, `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
+const path = require('node:path');
+const commandMode = args[0] === '-p';
+if (args[0] === 'status') { console.log('Authenticated'); process.exit(0); }
+if (commandMode) args.push('--output-last-message',path.join(process.env.TMPDIR,'result.json'));
 if (args[0] === 'login' && args[1] === 'status') { console.log('Logged in'); process.exit(0); }
-if (args[0] !== 'exec') process.exit(2);
+if (!commandMode && args[0] !== 'exec') process.exit(2);
 let prompt = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => { prompt += chunk; });
 process.stdin.on('end', () => {
   const match = prompt.match(/<contexto_json>\\s*([\\s\\S]*?)\\s*<\\/contexto_json>/);
   const context = match ? JSON.parse(match[1]) : null;
+  const settings = commandMode ? JSON.parse(fs.readFileSync(args[args.indexOf('--mod')+1],'utf8').split('const settings = ')[1].split(';\\nexport default function')[0]) : null;
+  if(commandMode) for(const [index,image] of settings.images.entries()){const file=path.join(process.env.TMPDIR,'frame-'+index+'.jpg');fs.writeFileSync(file,Buffer.from(image.source.data,'base64'));args.push('--image',file);}
   const images = args.flatMap((value, index) => value === '--image' ? [args[index + 1]] : []);
   fs.appendFileSync(${JSON.stringify(codexLog)}, JSON.stringify({ context, images, imageExists: images.map((image) => fs.existsSync(image)) }) + '\\n');
   if (images.some((image) => !fs.existsSync(image))) process.exit(3);
+  if(commandMode){console.log(JSON.stringify({type:'event',event:{type:'notice',level:'info',message:'observer:ready:interpretation:'+images.length}}));console.log(JSON.stringify({type:'event',event:{type:'model_request_start',model:args[args.indexOf('--model')+1]}}));}
   if (!fs.existsSync(${JSON.stringify(failMarker)})) {
     fs.writeFileSync(${JSON.stringify(failMarker)}, 'failed once');
     console.error('temporary Codex failure');
     process.exit(1);
   }
   fs.writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify({ conversationSummary: 'O vídeo demonstra o fluxo de exportação.', actions: [] }));
-  console.log('model: ' + args[args.indexOf('--model') + 1]);
+  if(commandMode)console.log(JSON.stringify({type:'result',subtype:'success',finalText:fs.readFileSync(args[args.indexOf('--output-last-message')+1],'utf8')}));else console.log('model: ' + args[args.indexOf('--model') + 1]);
 });
 `);
   for (const executable of [ffmpeg, ffprobe, codex]) await chmod(executable, 0o700);
 
+  process.env.COMMAND_CODE_CLI = codex;
+  process.env.AI_SANDBOX_CLI = await fakeSandbox(fixtureDirectory);
   const envNames = ['FFMPEG_CLI', 'FFPROBE_CLI', 'CODEX_CLI', 'CODEX_HOME', 'OPENAI_API_KEY'];
   const original = Object.fromEntries(envNames.map((name) => [name, process.env[name]]));
   Object.assign(process.env, {
@@ -121,8 +132,8 @@ process.stdin.on('end', () => {
     conversationId = conversation.rows[0]!.id;
     await db.pool.query('INSERT INTO project_conversations(project_id, conversation_id) VALUES ($1, $2)', [projectId, conversationId]);
 
-    const { validateCodexAccess } = await import('../src/modules/interpreter.js');
-    assert.equal((await validateCodexAccess()).state, 'available');
+    const { validateInterpreterAccess } = await import('../src/modules/interpreter.js');
+    assert.equal((await validateInterpreterAccess()).state, 'available');
     const { createApp } = await import('../src/server.js');
     app = createApp();
     await app.ready();

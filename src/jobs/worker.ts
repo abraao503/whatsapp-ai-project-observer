@@ -11,7 +11,7 @@ import {
   type LinearProject
 } from '../modules/linear.js';
 import { syncDemandMediaToLinear } from '../modules/media-evidence.js';
-import { interpreterStatus, validateCodexAccess } from '../modules/interpreter.js';
+import { interpreterStatus, validateInterpreterAccess } from '../modules/interpreter.js';
 import { downloadWhatsappMedia, MediaDownloadHttpError, MediaUnavailableError } from '../modules/whatsapp-media.js';
 
 interface ClaimedBatch {
@@ -515,7 +515,7 @@ async function processCodexJob(job: ClaimedCodexJob): Promise<void> {
        WHERE id = $1`,
       [job.id, terminal ? 'failed' : 'pending', safeErrorMessage(error), retryDelayMs(job.attempts)]
     );
-    await recordError('codex', error, { jobId: job.id, demandId: job.demand_id, attempt: job.attempts, final: terminal });
+    await recordError('analysis', error, { jobId: job.id, demandId: job.demand_id, attempt: job.attempts, final: terminal });
   }
 }
 
@@ -655,8 +655,8 @@ export function startWorker(): { stop: () => void } {
       }
       if (interpreterStatus().state !== 'available' && Date.now() - lastCodexValidation > 5 * 60_000) {
         lastCodexValidation = Date.now();
-        const status = await validateCodexAccess();
-        if (status.state !== 'available') console.warn(`[codex:interpreter] ${status.detail}`);
+        const status = await validateInterpreterAccess();
+        if (status.state !== 'available') console.warn(`[ai:interpreter] ${status.detail}`);
       }
       while (interpreterStatus().state === 'available' && activeBatches < config.maxParallelBatches) {
         const batch = await claimBatch();

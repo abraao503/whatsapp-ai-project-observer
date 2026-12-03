@@ -1,3 +1,4 @@
+process.env.AI_PROVIDER = 'codex';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';

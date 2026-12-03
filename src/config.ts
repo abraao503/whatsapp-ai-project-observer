@@ -39,9 +39,14 @@ export const config = {
   wahaApiUrl: process.env.WAHA_API_URL?.replace(/\/$/, '') ?? '',
   wahaApiKey: process.env.WAHA_API_KEY ?? '',
   wahaSession: process.env.WAHA_SESSION ?? 'observer',
+  aiProvider: process.env.AI_PROVIDER ?? 'commandcode',
+  commandCodeCli: process.env.COMMAND_CODE_CLI ?? 'cmd',
+  commandCodeModel: process.env.COMMAND_CODE_MODEL ?? 'z-ai/glm-5.3-flash',
+  commandCodeEffort: process.env.COMMAND_CODE_EFFORT ?? 'high',
+  aiSandboxCli: process.env.AI_SANDBOX_CLI ?? 'bwrap',
   codexModel: process.env.CODEX_MODEL ?? 'gpt-6-luna',
   operatorName: process.env.OPERATOR_NAME?.trim() ?? '',
-  codexInterpretationTimeoutMs: numberFromEnv('CODEX_INTERPRETATION_TIMEOUT_MS', 240_000),
+  codexInterpretationTimeoutMs: numberFromEnv('AI_INTERPRETATION_TIMEOUT_MS', numberFromEnv('CODEX_INTERPRETATION_TIMEOUT_MS', 240_000)),
   linearApiKey: process.env.LINEAR_API_KEY ?? '',
   openaiApiKey: process.env.OPENAI_API_KEY ?? '',
   linearFileUploadTimeoutMs: numberFromEnv('LINEAR_FILE_UPLOAD_TIMEOUT_MS', 300_000),
@@ -50,16 +55,16 @@ export const config = {
   linearMaxAttempts: numberFromEnv('LINEAR_MAX_ATTEMPTS', 12),
   repositoryRoots: splitPaths(process.env.REPOSITORY_ROOTS),
   codexCli: process.env.CODEX_CLI ?? 'codex',
-  codexTimeoutMs: numberFromEnv('CODEX_TIMEOUT_MS', 600_000),
+  codexTimeoutMs: numberFromEnv('AI_ANALYSIS_TIMEOUT_MS', numberFromEnv('CODEX_TIMEOUT_MS', 600_000)),
   ffmpegCli: process.env.FFMPEG_CLI ?? 'ffmpeg',
   ffprobeCli: process.env.FFPROBE_CLI ?? 'ffprobe',
-  codexMaxAttempts: numberFromEnv('CODEX_MAX_ATTEMPTS', 5),
+  codexMaxAttempts: numberFromEnv('AI_ANALYSIS_MAX_ATTEMPTS', numberFromEnv('CODEX_MAX_ATTEMPTS', 5)),
   batchIdleMs: numberFromEnv('BATCH_IDLE_MS', 90_000),
   batchMaxWaitMs: numberFromEnv('BATCH_MAX_WAIT_MS', 300_000),
   batchMaxMessages: numberFromEnv('BATCH_MAX_MESSAGES', 30),
   batchMaxAttempts: numberFromEnv('BATCH_MAX_ATTEMPTS', 8),
   maxParallelBatches: numberFromEnv('MAX_PARALLEL_BATCHES', 2),
-  codexConcurrency: numberFromEnv('CODEX_CONCURRENCY', 1),
+  codexConcurrency: numberFromEnv('AI_ANALYSIS_CONCURRENCY', numberFromEnv('CODEX_CONCURRENCY', 1)),
   repositorySyncIntervalMs: numberFromEnv('REPOSITORY_SYNC_INTERVAL_MS', 300_000, 60_000),
   linearStateSyncIntervalMs: numberFromEnv('LINEAR_STATE_SYNC_INTERVAL_MS', 600_000, 60_000),
   recentContextHours: numberFromEnv('RECENT_CONTEXT_HOURS', 24, 1),
@@ -82,7 +87,10 @@ export function validateConfig(): void {
   if (config.batchMaxWaitMs < config.batchIdleMs) {
     throw new Error('BATCH_MAX_WAIT_MS deve ser >= BATCH_IDLE_MS');
   }
-  if (config.codexModel !== 'gpt-6-luna') throw new Error('CODEX_MODEL deve ser exatamente gpt-6-luna');
+  if (config.aiProvider === 'codex' && config.codexModel !== 'gpt-6-luna') throw new Error('CODEX_MODEL deve ser exatamente gpt-6-luna');
+  if (!['commandcode', 'codex'].includes(config.aiProvider)) throw new Error('AI_PROVIDER deve ser commandcode ou codex');
+  if (config.commandCodeModel !== 'z-ai/glm-5.3-flash') throw new Error('COMMAND_CODE_MODEL deve ser exatamente z-ai/glm-5.3-flash');
+  if (!['low', 'high', 'max'].includes(config.commandCodeEffort)) throw new Error('COMMAND_CODE_EFFORT deve ser low, high ou max');
   if (!/^[a-zA-Z0-9._-]{1,128}$/.test(config.wahaSession)) {
     throw new Error('WAHA_SESSION deve conter somente letras, números, ponto, sublinhado ou hífen');
   }

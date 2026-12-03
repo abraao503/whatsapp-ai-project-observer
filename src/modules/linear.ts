@@ -215,7 +215,7 @@ export function buildLinearDescription(demand: LinearDemand): string {
     listSection('Possível relação', demand.possibleRelations.map((relation) =>
       `${relation.identifier ? `${relation.identifier}: ` : ''}${relation.title} — ${relation.reason}`)),
     textSection('Contexto e decisões', demand.demandContext),
-    textSection('Análise técnica (Codex)', demand.technicalAnalysis),
+    textSection('Análise técnica', demand.technicalAnalysis),
     markerFor(demand.id)
   ].filter(Boolean).join('\n\n');
 }

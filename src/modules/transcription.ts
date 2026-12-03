@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { config } from '../config.js';
-import { runCaptured } from './codex.js';
+import { runCaptured } from './process.js';
 
 export interface TranscriptionStatus {
   engine: 'openai';
